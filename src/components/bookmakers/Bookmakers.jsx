@@ -5,7 +5,8 @@ import { Building2, Pencil, Plus } from "lucide-react";
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
 import { Empty, Modal, PageTitle, Select } from "@/components/ui/Controls";
-import { money, normalize } from "@/utils/format";
+import { normalize } from "@/utils/format";
+import { amountWithUnits } from "@/utils/units";
 
 function HouseEditor({ house, close }) {
   const { refresh, currency } = useBankroll();
@@ -58,7 +59,7 @@ function HouseEditor({ house, close }) {
 }
 
 export function Bookmakers() {
-  const { bookmakers, loading } = useBankroll();
+  const { bankroll, bookmakers, loading } = useBankroll();
   const [editor, setEditor] = useState(null);
   return <>
     <PageTitle title="Casas de apostas" description="Gerencie saldos e aliases usados na leitura dos bilhetes.">
@@ -68,7 +69,7 @@ export function Bookmakers() {
       {bookmakers.map((house) => <article className="panel entity" key={house.id}>
         <div className="section-heading"><span className="empty-icon"><Building2 size={20} /></span>
           <button className="button icon-button" type="button" onClick={() => setEditor({ house })} aria-label={"Editar " + house.name}><Pencil size={16} /></button></div>
-        <h2>{house.name}</h2><p>Saldo disponível</p><strong>{money(house.balance, house.currency)}</strong>
+        <h2>{house.name}</h2><p>Saldo disponível</p><strong>{amountWithUnits(house.balance, bankroll?.currency === house.currency ? bankroll : null, { currency: house.currency })}</strong>
         <div className="tags">{house.aliases.map((alias) => <span className="badge" key={alias}>{alias}</span>)}
           {!house.aliases.length && <small>Sem aliases</small>}</div>
       </article>)}

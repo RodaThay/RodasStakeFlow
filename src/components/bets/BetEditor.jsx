@@ -6,8 +6,12 @@ import { Plus, Trash2 } from "lucide-react";
 import { Modal, Select } from "@/components/ui/Controls";
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
-import { blankSelection, explicitReturn, netProfit, STATUSES, ticketReturn } from "@/utils/bets";
-import { fromInput, money, sign, toInput } from "@/utils/format";
+import { blankSelection, explicitReturn, netProfit, roundMoney, STATUSES, ticketReturn } from "@/utils/bets";
+import { fromInput, sign, toInput } from "@/utils/format";
+import { amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
+
+const stakeUnits = [0.5, 1, 1.5, 2];
+const maxStake = 999999999999.99;
 
 function initialValues(ticket, mode, bankroll, bookmakers) {
   const type = ticket?.bet_type ?? "simples";
@@ -32,7 +36,9 @@ export function BetEditor({ mode, ticket, onClose, onDelete }) {
   const [draft, setDraft] = useState(() => initialValues(ticket, mode, bankroll, bookmakers));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const currency = bankrolls.find((bank) => bank.id === draft.bankroll_id)?.currency ?? "BRL";
+  const selectedBank = bankrolls.find((bank) => bank.id === draft.bankroll_id);
+  const currency = selectedBank?.currency ?? "BRL";
+  const unitValue = getUnitValue(selectedBank);
   const returned = ticketReturn(draft.stake, draft.odds, draft.potential_return);
   const potentialProfit = returned - Number(draft.stake);
   const reportPayout = draft.status === "cashout" || (draft.bet_type === "multipla" && ["ganha", "meia_ganha", "meia_perdida"].includes(draft.status));
@@ -139,7 +145,21 @@ export function BetEditor({ mode, ticket, onClose, onDelete }) {
           </Select></label>
           <label>Registro da aposta<input type="datetime-local" step="60" value={draft.created_at} onChange={(event) => set("created_at", event.target.value)} required /></label>
           <label>Último jogo (horário de Brasília)<input type="datetime-local" value={draft.match_date} onChange={(event) => set("match_date", event.target.value)} /></label>
-          <label>Valor apostado<input type="number" min="0.01" max="999999999999.99" step="0.01" value={draft.stake} onChange={(event) => set("stake", event.target.value)} required /></label>
+          <div className="stake-field">
+            <div className="unit-shortcuts" role="group" aria-label="Atalhos de unidades para o valor apostado">
+              {stakeUnits.map((units) => {
+                const suggested = roundMoney(units * (unitValue ?? 0));
+                return <button key={units} className="button" type="button" disabled={suggested < 0.01 || suggested > maxStake}
+                  title={unitValue ? amountWithUnits(suggested, selectedBank) : "Configure a unidade da banca"}
+                  onClick={() => set("stake", suggested.toFixed(2))}>{units}u</button>;
+              })}
+            </div>
+            <label>Valor apostado<input type="number" min="0.01" max={maxStake} step="0.01" value={draft.stake}
+              onChange={(event) => set("stake", event.target.value)} required />
+              {unitValue ? (Number(draft.stake) > 0 && <small>Equivale a {formatUnits(draft.stake, unitValue)}</small>) :
+                <small>Defina um valor positivo para a unidade da banca.</small>}
+            </label>
+          </div>
           <label>Odd total<input type="number" min="1" max="99999999.9999" step="0.0001" value={draft.odds} onChange={(event) => set("odds", event.target.value)} required /></label>
           <label>Retorno se bater<input type="number" min="0" step="0.01" placeholder={String(returned)} value={draft.potential_return} onChange={(event) => set("potential_return", event.target.value)} /></label>
           {reportPayout &&
@@ -147,9 +167,9 @@ export function BetEditor({ mode, ticket, onClose, onDelete }) {
         </div>
 
         <div className="editor-totals">
-          <div>Retorno se bater<strong>{money(returned, currency)}</strong></div>
-          <div>Lucro potencial<strong className={sign(potentialProfit)}>{money(potentialProfit, currency)}</strong></div>
-          {draft.status !== "pendente" && <div>Lucro líquido<strong className={sign(realized)}>{realized == null ? "—" : money(realized, currency)}</strong></div>}
+          <div>Retorno se bater<strong>{amountWithUnits(returned, selectedBank)}</strong></div>
+          <div>Lucro potencial<strong className={sign(potentialProfit)}>{amountWithUnits(potentialProfit, selectedBank, { showSign: true })}</strong></div>
+          {draft.status !== "pendente" && <div>Lucro líquido<strong className={sign(realized)}>{realized == null ? "—" : amountWithUnits(realized, selectedBank, { showSign: true })}</strong></div>}
         </div>
 
         <div className="section-heading">

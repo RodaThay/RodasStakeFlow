@@ -268,6 +268,47 @@ revoke execute on function public.save_bankroll(uuid,text,numeric,text,text,nume
 grant execute on function public.save_bankroll(uuid,text,numeric,text,text,numeric,numeric),
   public.delete_bankroll(uuid,bigint) to authenticated;
 
+create or replace function public.mutate_bankroll_bets(
+  bank_id uuid, operation text, bet_ids uuid[] default null, expected_count bigint default null
+)
+returns bigint language plpgsql set search_path = '' as $$
+declare
+  owner_id uuid := auth.uid();
+  linked_count bigint;
+  affected bigint;
+begin
+  if owner_id is null then raise exception 'BANKROLL_NOT_FOUND' using errcode = '42501'; end if;
+  if operation is null or operation not in ('delete','ganha','perdida') then
+    raise exception 'INVALID_BET_OPERATION' using errcode = '22023';
+  end if;
+
+  if bet_ids is null then
+    if operation <> 'delete' or expected_count is null then
+      raise exception 'BET_TARGET_REQUIRED' using errcode = '22023';
+    end if;
+    perform 1 from public.bankrolls where id = bank_id and user_id = owner_id for update;
+    if not found then raise exception 'BANKROLL_NOT_FOUND' using errcode = 'P0002'; end if;
+    select count(*) into linked_count from public.bets where bankroll_id = bank_id and user_id = owner_id;
+    if linked_count <> expected_count then
+      raise exception 'BANKROLL_COUNT_CHANGED' using errcode = 'P0001';
+    end if;
+  end if;
+
+  if operation = 'delete' then
+    delete from public.bets where bankroll_id = bank_id and user_id = owner_id
+      and (bet_ids is null or id = any(bet_ids));
+  else
+    update public.bets set status = operation, payout_override = null
+      where bankroll_id = bank_id and user_id = owner_id and id = any(bet_ids) and status = 'pendente';
+  end if;
+  get diagnostics affected = row_count;
+  return affected;
+end;
+$$;
+
+revoke execute on function public.mutate_bankroll_bets(uuid,text,uuid[],bigint) from public, anon;
+grant execute on function public.mutate_bankroll_bets(uuid,text,uuid[],bigint) to authenticated;
+
 create table if not exists public.print_quotas (
   user_id uuid primary key references auth.users on delete cascade,
   quota_date date not null,

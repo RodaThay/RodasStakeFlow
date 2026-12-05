@@ -380,3 +380,20 @@ html:not([data-theme="dark"]) .auth-intro .brand { background: #eef8f3; border-r
 .calendar-markers i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 @media (max-width: 760px) { .global-filters { flex-wrap: wrap; } .global-filters .select-wrap { flex-basis: 105px; } }
 @media (max-width: 500px) { .risk-fields { grid-template-columns: minmax(0, 1fr); } }
+.history-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+.history-summary .metric { min-height: 102px; }
+.history-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.bulk-tools { align-items: center; }
+.bulk-tools > span { font-size: .875rem; color: var(--muted); }
+.ticket-checkbox { width: 20px; height: 20px; min-height: 20px; flex: 0 0 20px; padding: 0; accent-color: var(--green); }
+.metric-featured .metric-delta { background: #ffffff22; color: inherit; }
+.metric-featured .metric-delta.positive { color: #b8efcf; }
+.metric-featured .metric-delta.negative { color: #ffd1d6; }
+.stake-field { display: grid; align-content: start; gap: 7px; }
+.unit-shortcuts { display: flex; flex-wrap: wrap; gap: 5px; }
+.unit-shortcuts .button { min-height: 34px; padding: 4px 9px; }
+
+@media (max-width: 540px) {
+  .history-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .history-summary .metric:first-child { grid-column: 1 / -1; }
+}

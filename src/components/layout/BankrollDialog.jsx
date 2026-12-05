@@ -3,18 +3,21 @@
 import { useEffect, useState } from "react";
 import { browserClient } from "@/lib/supabase/client";
 import { Modal, Select } from "@/components/ui/Controls";
-import { money } from "@/utils/format";
+import { amountWithUnits } from "@/utils/units";
 
 const limit = "999999999999.99";
 const missingSchema = (failure) => failure.code === "PGRST202";
 
 function BankEditor({ bank, close, onSaved }) {
   const [unit, setUnit] = useState(bank?.unit_type ?? "percentage");
+  const [unitAmount, setUnitAmount] = useState(bank?.unit_value ?? 2);
   const [currency, setCurrency] = useState(bank?.currency ?? "BRL");
   const [opening, setOpening] = useState(String(bank?.initial_balance ?? 0));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const projected = Number(bank?.current_balance ?? 0) + Number(opening) - Number(bank?.initial_balance ?? 0);
+
+  const previewBank = { initial_balance: Number(opening), current_balance: projected, currency, unit_type: unit, unit_value: unitAmount };
 
   async function submit(event) {
     event.preventDefault();
@@ -54,10 +57,10 @@ function BankEditor({ bank, close, onSaved }) {
           <option value="percentage">Percentual da banca</option><option value="fixed">Valor fixo</option>
         </Select></label>
         <label>{unit === "percentage" ? "Percentual por unidade" : "Valor por unidade"}<input name="unit_value" type="number" min="0.01"
-          max={unit === "percentage" ? 100 : limit} step="0.01" required defaultValue={bank?.unit_value ?? 2} /></label>
+          max={unit === "percentage" ? 100 : limit} step="0.01" required value={unitAmount} onChange={(event) => setUnitAmount(event.target.value)} /></label>
       </div>
       <label>Saldo disponível desejado<input name="target" type="number" min={"-" + limit} max={limit} step="0.01" />
-        <small>Deixe em branco para manter o cálculo automático. Saldo previsto {money(projected, currency)}.</small></label>
+        <small>Deixe em branco para manter o cálculo automático. Saldo previsto {amountWithUnits(projected, previewBank)}.</small></label>
       {bank && currency !== bank.currency && <p className="notice">
         Os valores serão mantidos na nova moeda, sem conversão. Vínculos com casas de outra moeda serão removidos e os saldos dessas casas serão ajustados.
       </p>}

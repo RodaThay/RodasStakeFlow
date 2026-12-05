@@ -5,10 +5,11 @@ import { Calculator, Crosshair } from "lucide-react";
 import { useBankroll } from "@/hooks/useBankroll";
 import { PageTitle, Select } from "@/components/ui/Controls";
 import { expectedValue, kellyFraction } from "@/utils/analytics";
-import { money, number, sign } from "@/utils/format";
+import { number, sign } from "@/utils/format";
+import { amountWithUnits } from "@/utils/units";
 
 export function Calculators() {
-  const { bankroll, currency } = useBankroll();
+  const { bankroll } = useBankroll();
   const [odds, setOdds] = useState("");
   const [probability, setProbability] = useState("");
   const [stake, setStake] = useState("");
@@ -35,7 +36,7 @@ export function Calculators() {
         <label>Stake para simulação<input type="number" min="0" step="0.01" value={stake} onChange={(event) => setStake(event.target.value)} /></label>
         <dl className="tool-results"><div><dt>Valor esperado</dt><dd className={sign(ev)}>{percent(ev)}</dd></div>
           <div><dt>Probabilidade de equilíbrio</dt><dd>{Number(odds) > 1 ? percent(1 / Number(odds)) : "—"}</dd></div>
-          <div><dt>Valor esperado da stake</dt><dd>{ev === null || !stake || amount < 0 ? "—" : money(ev * amount, currency)}</dd></div></dl>
+          <div><dt>Valor esperado da stake</dt><dd>{ev === null || !stake || amount < 0 ? "—" : amountWithUnits(ev * amount, bankroll, { showSign: true })}</dd></div></dl>
       </section>
       <section className="panel tool-card">
         <span className="empty-icon"><Crosshair size={21} /></span>
@@ -47,7 +48,7 @@ export function Calculators() {
           </Select></label>
         </div>
         <dl className="tool-results"><div><dt>Percentual da banca</dt><dd>{percent(kelly)}</dd></div>
-          <div><dt>Valor calculado</dt><dd>{kelly === null || funds < 0 ? "—" : money(kelly * funds, currency)}</dd></div></dl>
+          <div><dt>Valor calculado</dt><dd>{kelly === null || funds < 0 ? "—" : amountWithUnits(kelly * funds, bankroll)}</dd></div></dl>
       </section>
     </div>
   </>;

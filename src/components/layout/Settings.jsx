@@ -4,8 +4,8 @@ import { LogOut, Pencil, Plus, Trash2, Wallet } from "lucide-react";
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
 import { Empty, PageTitle } from "@/components/ui/Controls";
-import { riskLabel } from "@/utils/bets";
-import { money, number } from "@/utils/format";
+import { amountWithUnits, unitDescription } from "@/utils/units";
+
 
 export function Settings() {
   const { bankrolls, bankroll, email, loading, openBank } = useBankroll();
@@ -27,11 +27,10 @@ export function Settings() {
           </div>
         </div>
         <h2>{bank.name} {bankroll?.id === bank.id && <span className="badge">Selecionada</span>}</h2>
-        <p>Saldo disponível</p><strong>{money(bank.current_balance, bank.currency)}</strong>
-        <p>Saldo inicial {money(bank.initial_balance, bank.currency)}</p>
-        {Number(bank.balance_adjustment) !== 0 && bank.balance_adjustment != null && <p>Ajuste manual {money(bank.balance_adjustment, bank.currency)}</p>}
-        <p>1 unidade · {riskLabel(bank.initial_balance, bank.unit_type, bank.unit_value, bank.currency)}
-          {bank.unit_type === "percentage" && " (" + number(bank.unit_value) + "% do saldo inicial)"}</p>
+        <p>Saldo disponível</p><strong>{amountWithUnits(bank.current_balance, bank)}</strong>
+        <p>Saldo inicial {amountWithUnits(bank.initial_balance, bank)}</p>
+        {Number(bank.balance_adjustment) !== 0 && bank.balance_adjustment != null && <p>Ajuste manual {amountWithUnits(bank.balance_adjustment, bank, { showSign: true })}</p>}
+        <p>Valor atual da unidade · {unitDescription(bank)}</p>
       </article>)}
     </div> : <div className="panel"><Empty icon={Wallet} title={loading ? "Carregando bancas…" : "Nenhuma banca cadastrada"} /></div>}
     <section className="panel account-panel"><div><h2>Conta</h2><p>{email}</p></div>

@@ -5,11 +5,12 @@ import { Pencil, Ticket, Trash2 } from "lucide-react";
 import { browserClient } from "@/lib/supabase/client";
 import { Empty, Modal } from "@/components/ui/Controls";
 import { explicitReturn, netProfit, SETTLED_STATUSES, STATUSES, sum, ticketReturn } from "@/utils/bets";
-import { money, number } from "@/utils/format";
+import { number } from "@/utils/format";
+import { amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
 
 const moneyLimit = "999999999999.99";
 
-function RiskTicket({ bet, currency, refresh, notify }) {
+function RiskTicket({ bet, bank, refresh, notify }) {
   const [mode, setMode] = useState("");
   const [stake, setStake] = useState(String(bet.stake));
   const [odds, setOdds] = useState(String(bet.odds));
@@ -17,6 +18,7 @@ function RiskTicket({ bet, currency, refresh, notify }) {
   const [received, setReceived] = useState("");
   const [busy, setBusy] = useState(false);
   const potential = ticketReturn(stake, odds, gross);
+  const unitValue = getUnitValue(bank);
 
   async function change(payload, message) {
     if (busy) return;
@@ -64,7 +66,7 @@ function RiskTicket({ bet, currency, refresh, notify }) {
 
   return <article className="panel risk-ticket">
     <div className="section-heading">
-      <div><h3>{bet.match_title}</h3><p>{money(bet.stake, currency)} apostados · Odd {number(bet.odds, 4)} · Retorno {money(bet.potential_return, currency)}</p></div>
+      <div><h3>{bet.match_title}</h3><p>{amountWithUnits(bet.stake, bank)} apostados · Odd {number(bet.odds, 4)} · Retorno {amountWithUnits(bet.potential_return, bank)}</p></div>
       {!mode && <div className="bank-actions">
         <button className="button icon-button" type="button" aria-label={"Editar valores de " + bet.match_title} disabled={busy} onClick={edit}><Pencil size={16} /></button>
         <button className="button icon-button danger" type="button" aria-label={"Excluir " + bet.match_title} disabled={busy} onClick={() => setMode("remove")}><Trash2 size={16} /></button>
@@ -74,7 +76,7 @@ function RiskTicket({ bet, currency, refresh, notify }) {
       {SETTLED_STATUSES.map((status) => {
         const profit = netProfit({ ...bet, status, payout_override: null });
         return <button key={status} type="button" className={"button status-" + status} disabled={busy}
-          title={profit == null ? undefined : "Lucro líquido " + money(profit, currency)}
+          title={profit == null ? undefined : "Lucro líquido " + amountWithUnits(profit, bank, { showSign: true })}
           onClick={() => {
             if (status === "cashout") { setReceived(""); setMode("cashout"); }
             else settle(status);
@@ -83,7 +85,7 @@ function RiskTicket({ bet, currency, refresh, notify }) {
     </div>}
     {mode === "edit" && <form onSubmit={save} className="form-stack">
       <div className="risk-fields">
-        <label>Valor apostado<input type="number" min="0.01" max={moneyLimit} step="0.01" value={stake} required onChange={(event) => setStake(event.target.value)} /></label>
+        <label>Valor apostado<input type="number" min="0.01" max={moneyLimit} step="0.01" value={stake} required onChange={(event) => setStake(event.target.value)} />{unitValue && Number(stake) > 0 && <small>Equivale a {formatUnits(stake, unitValue)}</small>}</label>
         <label>Odd total<input type="number" min="1" max="99999999.9999" step="0.0001" value={odds} required onChange={(event) => setOdds(event.target.value)} /></label>
         <label>Retorno potencial<input type="number" min="0" max={moneyLimit} step="0.01" value={gross}
           placeholder={String(potential)} onChange={(event) => setGross(event.target.value)} /><small>Em branco, usa valor apostado × odd.</small></label>
@@ -93,12 +95,12 @@ function RiskTicket({ bet, currency, refresh, notify }) {
     </form>}
     {mode === "cashout" && <form className="form-stack" onSubmit={(event) => { event.preventDefault(); settle("cashout", Number(received)); }}>
       <label>Valor recebido no cash out<input type="number" min="0" max={moneyLimit} step="0.01" required value={received} onChange={(event) => setReceived(event.target.value)} />
-        {received !== "" && <small>Lucro líquido {money(netProfit({ ...bet, status: "cashout", payout_override: received }), currency)}.</small>}</label>
+        {received !== "" && <small>Lucro líquido {amountWithUnits(netProfit({ ...bet, status: "cashout", payout_override: received }), bank, { showSign: true })}.</small>}</label>
       <div className="modal-actions"><button className="button" type="button" disabled={busy} onClick={() => setMode("")}>Cancelar</button>
         <button className="button status-cashout" disabled={busy}>Registrar cash out</button></div>
     </form>}
     {mode === "remove" && <div className="form-stack">
-      <p>Excluir esta aposta e devolver {money(bet.stake, currency)} ao saldo disponível?</p>
+      <p>Excluir esta aposta e devolver {amountWithUnits(bet.stake, bank)} ao saldo disponível?</p>
       <div className="modal-actions"><button className="button" type="button" disabled={busy} onClick={() => setMode("")}>Cancelar</button>
         <button className="button danger" type="button" disabled={busy} onClick={() => change(null, "Aposta excluída.")}>Excluir aposta</button></div>
     </div>}
@@ -107,16 +109,16 @@ function RiskTicket({ bet, currency, refresh, notify }) {
 
 export function RiskDialog({ bank, pending, refresh, onClose }) {
   const [notice, notify] = useState(null);
-  const currency = bank.currency;
+
   return <Modal title={"Apostas em risco · " + bank.name} wide onClose={onClose}>
     <div className="modal-body form-stack">
       <div className="editor-totals">
-        <div>Saldo em risco<strong>{money(sum(pending, "stake"), currency)}</strong></div>
-        <div>Retorno potencial em aberto<strong>{money(sum(pending, "potential_return"), currency)}</strong></div>
+        <div>Saldo em risco<strong>{amountWithUnits(sum(pending, "stake"), bank, { unitsFirst: true })}</strong></div>
+        <div>Retorno potencial em aberto<strong>{amountWithUnits(sum(pending, "potential_return"), bank)}</strong></div>
       </div>
       {notice && <p className={"notice" + (notice.error ? " error" : "")} role={notice.error ? "alert" : "status"}>{notice.error ?? notice.message}</p>}
       {pending.length ? <div className="risk-list">{pending.map((bet) =>
-        <RiskTicket key={bet.id + ":" + bet.updated_at} bet={bet} currency={currency} refresh={refresh} notify={notify} />)}</div> :
+        <RiskTicket key={bet.id + ":" + bet.updated_at} bet={bet} bank={bank} refresh={refresh} notify={notify} />)}</div> :
         <Empty icon={Ticket} title="Nenhuma aposta em aberto" />}
     </div>
   </Modal>;

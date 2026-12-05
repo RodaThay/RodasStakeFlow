@@ -1,16 +1,19 @@
 "use client";
 
-import { useState } from "react";
-import { Check, Download, Pencil, RefreshCw, Search, Ticket, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
+import { Check, ListChecks, Download, Pencil, RefreshCw, Search, Ticket, Trash2, X } from "lucide-react";
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
 import { TicketActions } from "@/components/layout/PageActions";
 import { Empty, PageTitle, Select } from "@/components/ui/Controls";
-import { STATUSES } from "@/utils/bets";
+import { summarize } from "@/utils/analytics";
+import { amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
+import { BulkDeleteDialog } from "./BulkDeleteDialog";
+import { STATUSES, sum } from "@/utils/bets";
 import { downloadBets } from "@/utils/csv";
 import { money, normalize, number, shortDate, sign } from "@/utils/format";
 
-function TicketCard({ bet, house, currency, onEdit, onDelete, onChange }) {
+function TicketCard({ bet, house, bankroll, onEdit, onDelete, onChange, selectable, selected, onSelect }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -34,20 +37,21 @@ function TicketCard({ bet, house, currency, onEdit, onDelete, onChange }) {
   return <article className="panel bet-card">
     <div className="bet-top">
       <div className="bet-title">
-        <span className="empty-icon"><Ticket size={20} /></span>
+        {selectable ? <input type="checkbox" className="ticket-checkbox" aria-label={"Selecionar " + bet.match_title}
+          checked={selected} onChange={() => onSelect(bet.id)} /> : <span className="empty-icon"><Ticket size={20} /></span>}
         <div><h2>{bet.match_title}</h2><p>{[house || "Sem casa", bet.sport, bet.competition, shortDate(bet.created_at)].filter(Boolean).join(" · ")}</p></div>
       </div>
       <div className="bet-status"><span className={"badge status-" + bet.status}>{STATUSES[bet.status]}</span>
-        <button type="button" className="button icon-button" onClick={() => onEdit(bet)} aria-label={"Editar " + bet.match_title}><Pencil size={16} /></button>
+        {!selectable && <><button type="button" className="button icon-button" onClick={() => onEdit(bet)} aria-label={"Editar " + bet.match_title}><Pencil size={16} /></button>
         <button type="button" className="button icon-button danger" onClick={() => onDelete(bet)} disabled={busy}
-          aria-label={"Excluir " + bet.match_title} title="Excluir bilhete"><Trash2 size={16} /></button>
+          aria-label={"Excluir " + bet.match_title} title="Excluir bilhete"><Trash2 size={16} /></button></>}
       </div>
     </div>
     <div className="bet-values">
-      <div>Stake<strong>{money(bet.stake, currency)}</strong></div>
+      <div>Stake<strong>{amountWithUnits(bet.stake, bankroll)}</strong></div>
       <div>Odd total<strong>{number(bet.odds, 4)}</strong></div>
-      <div>Retorno potencial<strong>{money(bet.potential_return, currency)}</strong></div>
-      <div>Lucro líquido<strong className={sign(bet.net_profit)}>{bet.status === "pendente" ? "—" : money(bet.net_profit, currency)}</strong></div>
+      <div>Retorno potencial<strong>{amountWithUnits(bet.potential_return, bankroll)}</strong></div>
+      <div>Lucro líquido<strong className={sign(bet.net_profit)}>{bet.status === "pendente" ? "—" : amountWithUnits(bet.net_profit, bankroll, { showSign: true })}</strong></div>
     </div>
     <details className="bet-details">
       <summary>{bet.selections.length} {bet.selections.length === 1 ? "seleção" : "seleções"}</summary>
@@ -56,7 +60,7 @@ function TicketCard({ bet, house, currency, onEdit, onDelete, onChange }) {
       </li>)}</ul>
       {bet.tipster && <p>Tipster {bet.tipster}</p>}{bet.notes && <p>{bet.notes}</p>}
     </details>
-    {bet.status === "pendente" && <div className="quick-settle">
+    {!selectable && bet.status === "pendente" && <div className="quick-settle">
       <button type="button" className="button success" disabled={busy} onClick={() => settle("ganha")}><Check size={16} /> Ganha</button>
       <button type="button" className="button danger" disabled={busy} onClick={() => settle("perdida")}><X size={16} /> Perdida</button>
       <button type="button" className="button" disabled={busy} onClick={() => settle("anulada")}>Anular</button>
@@ -94,12 +98,39 @@ function SettlementNotice({ report }) {
   </section>;
 }
 
+function HistorySummary({ rows, bankroll }) {
+  const { profit, roi, volume } = summarize(rows);
+  const unitValue = getUnitValue(bankroll);
+  const monetaryProfit = (profit > 0 ? "+" : "") + money(profit, bankroll.currency);
+  return <section className="history-summary" aria-label="Resumo das apostas filtradas">
+    <article className="metric">
+      <div className="metric-top">Pendente</div>
+      <strong>{amountWithUnits(sum(rows.filter((bet) => bet.status === "pendente"), "stake"), bankroll, { unitsFirst: true })}</strong>
+    </article>
+    <article className="metric">
+      <div className="metric-top">Lucro</div>
+      <strong className={sign(profit)}>{unitValue ? formatUnits(profit, unitValue, true) : monetaryProfit}</strong>
+      {unitValue && <small>{monetaryProfit}</small>}
+    </article>
+    <article className="metric">
+      <div className="metric-top">ROI &amp; Vol</div>
+      <strong className={sign(roi)}>{roi == null ? "—" : number(roi) + "%"}</strong>
+      <small>Vol: {amountWithUnits(volume, bankroll, { unitsFirst: true })}</small>
+    </article>
+  </section>;
+}
+
 export function History() {
-  const { filtered, bookmakers, currency, loading, openEdit, openDelete, refresh, settling, runSettlement } = useBankroll();
+  const { bankroll, bets, filtered, bookmakers, currency, loading, openEdit, openDelete, refresh, settling, runSettlement } = useBankroll();
   const [status, setStatus] = useState("");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(24);
   const [report, setReport] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const [deleteBatch, setDeleteBatch] = useState(null);
+  const [batchNotice, setBatchNotice] = useState(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const batchInFlight = useRef(false);
 
   async function verifyResults() {
     setReport(null);
@@ -111,12 +142,61 @@ export function History() {
   const rows = filtered.filter((bet) => (!status || bet.status === status) &&
     (!key || normalize([bet.match_title, nameFor(bet), bet.sport, bet.competition, bet.tipster].join(" ")).includes(key)));
 
+  const selecting = Boolean(bankroll && selection?.bankId === bankroll.id);
+  const selectedRows = selecting ? rows.filter((bet) => selection.ids.has(bet.id)) : [];
+  const selectedPending = selectedRows.filter((bet) => bet.status === "pendente");
+  const allSelected = rows.length > 0 && selectedRows.length === rows.length;
+
+  function toggleBet(id) {
+    setSelection((previous) => {
+      if (previous?.bankId !== bankroll?.id) return previous;
+      const ids = new Set(previous.ids);
+      if (ids.has(id)) ids.delete(id);
+      else ids.add(id);
+      return { ...previous, ids };
+    });
+  }
+
+  async function mutate({ bankId, operation, ids, expectedCount = null }) {
+    if (batchInFlight.current) throw new Error("Operação em andamento.");
+    batchInFlight.current = true;
+    setBulkBusy(true);
+    setBatchNotice(null);
+    try {
+      const { data, error } = await browserClient().rpc("mutate_bankroll_bets", {
+        bank_id: bankId, operation, bet_ids: ids, expected_count: expectedCount,
+      });
+      if (error) throw error;
+      await refresh();
+      setSelection((previous) => previous?.bankId === bankId ? { ...previous, ids: new Set() } : previous);
+      setReport(null);
+      const count = Number(data);
+      const message = operation === "delete"
+        ? (count === 1 ? "1 aposta excluída." : count + " apostas excluídas.")
+        : (count === 1 ? "1 aposta liquidada." : count + " apostas liquidadas.");
+      setBatchNotice({ message, bankId });
+    } finally {
+      setBulkBusy(false);
+      batchInFlight.current = false;
+    }
+  }
+
+  async function settleSelected(operation) {
+    try {
+      await mutate({ bankId: bankroll.id, operation, ids: selectedPending.map((bet) => bet.id) });
+    } catch (error) {
+      setBatchNotice({ error: error.code === "PGRST202" ? "Aplique supabase/schema.sql para habilitar a baixa em lote." :
+        "Não foi possível liquidar as apostas selecionadas.", bankId: bankroll.id });
+    }
+  }
+
   return <>
     <PageTitle title="Histórico de apostas" description="Consulte seus bilhetes, edite os registros e dê baixa nas apostas."><TicketActions /></PageTitle>
+    {bankroll && <HistorySummary rows={rows} bankroll={bankroll} />}
     <div className="panel table-tools">
       <label className="search-field"><Search size={18} /><input type="search" aria-label="Buscar aposta" placeholder="Buscar por jogo, casa ou tipster" value={query}
-        onChange={(event) => { setQuery(event.target.value); setLimit(24); }} /></label>
-      <Select aria-label="Status da aposta" value={status} onChange={(event) => { setStatus(event.target.value); setLimit(24); }}>
+        onChange={(event) => { setQuery(event.target.value); setLimit(24); if (selecting) setSelection({ bankId: bankroll.id, ids: new Set() }); }} /></label>
+      <Select aria-label="Status da aposta" value={status} onChange={(event) => { setStatus(event.target.value); setLimit(24); if (selecting) setSelection({ bankId: bankroll.id, ids: new Set() }); }}>
         <option value="">Todos os status</option>
         {Object.entries(STATUSES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </Select>
@@ -125,11 +205,34 @@ export function History() {
         <RefreshCw size={17} className={settling ? "spin" : undefined} /> {settling ? "Verificando…" : "Verificar Resultados"}
       </button>
     </div>
+    <div className="history-actions">
+      <button type="button" className="button" aria-pressed={selecting} disabled={!bankroll || loading || bulkBusy}
+        onClick={() => setSelection(selecting ? null : { bankId: bankroll.id, ids: new Set() })}>
+        <ListChecks size={17} /> {selecting ? "Sair do modo seleção" : "Modo Seleção"}
+      </button>
+      <button type="button" className="button danger" disabled={!bankroll || !bets.length || bulkBusy}
+        onClick={() => setDeleteBatch({ bank: bankroll, ids: null })}><Trash2 size={17} /> Deletar Todas</button>
+    </div>
+    {selecting && <div className="panel table-tools bulk-tools">
+      <span role="status">{selectedRows.length} selecionadas · {selectedPending.length} pendentes para baixa</span>
+      <button type="button" className="button" disabled={bulkBusy || !rows.length}
+        onClick={() => setSelection({ bankId: bankroll.id, ids: new Set(allSelected ? [] : rows.map((bet) => bet.id)) })}>
+        {allSelected ? "Limpar seleção" : "Selecionar filtradas"}
+      </button>
+      <button type="button" className="button success" disabled={bulkBusy || !selectedPending.length} onClick={() => settleSelected("ganha")}>Marcar ganhas</button>
+      <button type="button" className="button danger" disabled={bulkBusy || !selectedPending.length} onClick={() => settleSelected("perdida")}>Marcar perdidas</button>
+      <button type="button" className="button danger" disabled={bulkBusy || !selectedRows.length}
+        onClick={() => setDeleteBatch({ bank: bankroll, ids: selectedRows.map((bet) => bet.id) })}>Excluir selecionadas</button>
+    </div>}
+    {batchNotice?.bankId === bankroll?.id && batchNotice &&
+      <p className={"notice" + (batchNotice.error ? " error" : "")} role={batchNotice.error ? "alert" : "status"}>{batchNotice.error ?? batchNotice.message}</p>}
     <SettlementNotice report={report} />
     <div className="bet-list">
-      {rows.slice(0, limit).map((bet) => <TicketCard key={bet.id} bet={bet} house={nameFor(bet)} currency={currency} onEdit={openEdit} onDelete={openDelete} onChange={refresh} />)}
+      {rows.slice(0, limit).map((bet) => <TicketCard key={bet.id} bet={bet} house={nameFor(bet)} bankroll={bankroll} onEdit={openEdit} onDelete={openDelete} onChange={refresh}
+        selectable={selecting} selected={selecting && selection.ids.has(bet.id)} onSelect={toggleBet} />)}
       {!rows.length && <div className="panel"><Empty icon={Ticket} title={loading ? "Carregando apostas…" : "Nenhuma aposta neste período"} /></div>}
       {rows.length > limit && <button type="button" className="button" onClick={() => setLimit(limit + 24)}>Mostrar mais apostas</button>}
     </div>
+    {deleteBatch && <BulkDeleteDialog bank={deleteBatch.bank} ids={deleteBatch.ids} onDelete={mutate} onClose={() => setDeleteBatch(null)} />}
   </>;
 }

@@ -1,9 +1,10 @@
 "use client";
 
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { money, number } from "@/utils/format";
+import { number } from "@/utils/format";
+import { amountWithUnits } from "@/utils/units";
 
-export function ProfitChart({ data, currency }) {
+export function ProfitChart({ data, bankroll }) {
   return <section className="panel chart-panel" aria-labelledby="profit-chart">
     <div className="panel-head">
       <div><h2 id="profit-chart">Evolução do lucro</h2><p>Resultado líquido acumulado por dia</p></div>
@@ -17,7 +18,7 @@ export function ProfitChart({ data, currency }) {
             tick={{ fill: "var(--muted)", fontSize: 12 }} tickMargin={10} />
           <YAxis axisLine={false} tickLine={false} width={55} domain={([min, max]) => min === max ? [-1, 1] : [Math.min(0, min), Math.max(0, max)]}
             tick={{ fill: "var(--muted)", fontSize: 12 }} tickFormatter={(value) => Math.abs(value) < 1000 ? number(value) : number(value / 1000, 1) + "k"} />
-          <Tooltip labelFormatter={(value) => "Dia " + value} formatter={(value) => money(value, currency)}
+          <Tooltip labelFormatter={(value) => "Dia " + value} formatter={(value) => amountWithUnits(value, bankroll, { showSign: true })}
             contentStyle={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 12, color: "var(--ink)" }} />
           <Line name="Mês anterior" dataKey="previous" type="linear" stroke="var(--chart-secondary)" strokeWidth={2} strokeDasharray="5 5" dot={false} />
           <Line name="Mês atual" dataKey="current" type="linear" stroke="var(--green)" strokeWidth={3} dot={false} activeDot={{ r: 4 }} />

@@ -1,4 +1,4 @@
-import { money, normalize } from "./format.js";
+import { normalize } from "./format.js";
 
 export const STATUSES = {
   pendente: "Pendente", ganha: "Ganha", perdida: "Perdida", meia_ganha: "Meia ganha",
@@ -47,9 +47,4 @@ export function matchBookmaker(raw, houses) {
 
 export function ticketReturn(stake, odds, explicitReturn) {
   return roundMoney(explicitReturn !== "" && explicitReturn != null ? Number(explicitReturn) : Number(stake) * Number(odds));
-}
-
-export function riskLabel(balance, type, value, currency) {
-  const unit = type === "fixed" ? Number(value) : Number(balance) * Number(value) / 100;
-  return unit > 0 ? money(unit, currency) : "—";
 }
