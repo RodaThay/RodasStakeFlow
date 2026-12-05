@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { browserClient } from "@/lib/supabase/client";
 import { Modal, Select } from "@/components/ui/Controls";
-import { amountWithUnits } from "@/utils/units";
+import { money } from "@/utils/format";
+import { amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
 
 const limit = "999999999999.99";
 const missingSchema = (failure) => failure.code === "PGRST202";
@@ -17,7 +18,8 @@ function BankEditor({ bank, close, onSaved }) {
   const [busy, setBusy] = useState(false);
   const projected = Number(bank?.current_balance ?? 0) + Number(opening) - Number(bank?.initial_balance ?? 0);
 
-  const previewBank = { initial_balance: Number(opening), current_balance: projected, currency, unit_type: unit, unit_value: unitAmount };
+  const previewBank = { initial_balance: Number(opening), currency, unit_type: unit, unit_value: unitAmount };
+  const previewUnit = getUnitValue(previewBank);
 
   async function submit(event) {
     event.preventDefault();
@@ -59,6 +61,11 @@ function BankEditor({ bank, close, onSaved }) {
         <label>{unit === "percentage" ? "Percentual por unidade" : "Valor por unidade"}<input name="unit_value" type="number" min="0.01"
           max={unit === "percentage" ? 100 : limit} step="0.01" required value={unitAmount} onChange={(event) => setUnitAmount(event.target.value)} /></label>
       </div>
+      <section className="editor-totals bank-unit-preview" aria-label="Prévia da unidade" aria-live="polite">
+        <div>Valor de 1 Unidade<strong>{previewUnit === null ? "—" : money(previewUnit, currency)}</strong></div>
+        <div>Banca Inicial<strong>{formatUnits(opening, previewUnit)}</strong></div>
+        {previewUnit === null && unit === "percentage" && <small>O percentual é calculado sobre o saldo inicial positivo.</small>}
+      </section>
       <label>Saldo disponível desejado<input name="target" type="number" min={"-" + limit} max={limit} step="0.01" />
         <small>Deixe em branco para manter o cálculo automático. Saldo previsto {amountWithUnits(projected, previewBank)}.</small></label>
       {bank && currency !== bank.currency && <p className="notice">

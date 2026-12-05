@@ -6,11 +6,7 @@ export function getUnitValue(bankroll) {
   const configured = Number(bankroll.unit_value);
   let value;
   if (bankroll.unit_type === "fixed") value = configured;
-  if (bankroll.unit_type === "percentage") {
-    const initial = Number(bankroll.initial_balance);
-    const reference = initial === 0 ? Number(bankroll.current_balance) : initial;
-    value = reference * (configured / 100);
-  }
+  if (bankroll.unit_type === "percentage") value = Number(bankroll.initial_balance) * (configured / 100);
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
@@ -20,6 +16,12 @@ export function formatUnits(amount, unitValue, showSign = false) {
   if (!Number.isFinite(value)) return "—";
   const rounded = roundMoney(value);
   return (showSign && rounded > 0 ? "+" : "") + rounded.toFixed(2) + "u";
+}
+
+export function amountFromUnits(units, unitValue) {
+  if (units == null || units === "" || !Number.isFinite(unitValue) || unitValue <= 0) return null;
+  const amount = Number(units) * unitValue;
+  return Number.isFinite(amount) ? roundMoney(amount) : null;
 }
 
 export function amountWithUnits(amount, bankroll, { showSign = false, unitsFirst = false, currency = bankroll?.currency } = {}) {

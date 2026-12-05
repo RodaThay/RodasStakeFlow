@@ -6,9 +6,9 @@ import { Plus, Trash2 } from "lucide-react";
 import { Modal, Select } from "@/components/ui/Controls";
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
-import { blankSelection, explicitReturn, netProfit, roundMoney, STATUSES, ticketReturn } from "@/utils/bets";
+import { blankSelection, explicitReturn, netProfit, STATUSES, ticketReturn } from "@/utils/bets";
 import { fromInput, sign, toInput } from "@/utils/format";
-import { amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
+import { amountFromUnits, amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
 
 const stakeUnits = [0.5, 1, 1.5, 2];
 const maxStake = 999999999999.99;
@@ -34,11 +34,15 @@ function initialValues(ticket, mode, bankroll, bookmakers) {
 export function BetEditor({ mode, ticket, onClose, onDelete }) {
   const { bankroll, bankrolls, bookmakers, refresh } = useBankroll();
   const [draft, setDraft] = useState(() => initialValues(ticket, mode, bankroll, bookmakers));
+  const [enteredUnits, setEnteredUnits] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const selectedBank = bankrolls.find((bank) => bank.id === draft.bankroll_id);
   const currency = selectedBank?.currency ?? "BRL";
   const unitValue = getUnitValue(selectedBank);
+  const formattedUnits = formatUnits(draft.stake, unitValue);
+  const shownUnits = enteredUnits?.bankId === draft.bankroll_id && enteredUnits?.rate === unitValue
+    ? enteredUnits.value : formattedUnits === "—" ? "" : formattedUnits.slice(0, -1);
   const returned = ticketReturn(draft.stake, draft.odds, draft.potential_return);
   const potentialProfit = returned - Number(draft.stake);
   const reportPayout = draft.status === "cashout" || (draft.bet_type === "multipla" && ["ganha", "meia_ganha", "meia_perdida"].includes(draft.status));
@@ -51,6 +55,17 @@ export function BetEditor({ mode, ticket, onClose, onDelete }) {
 
   function set(field, value) {
     setDraft((previous) => ({ ...previous, [field]: value }));
+  }
+
+  function changeCash(value) {
+    setEnteredUnits(null);
+    set("stake", value);
+  }
+
+  function changeUnits(value) {
+    setEnteredUnits({ bankId: draft.bankroll_id, rate: unitValue, value });
+    const amount = amountFromUnits(value, unitValue);
+    set("stake", amount == null ? "" : amount.toFixed(2));
   }
 
   function selectionAt(index, field, value) {
@@ -121,7 +136,10 @@ export function BetEditor({ mode, ticket, onClose, onDelete }) {
           setDraft({ ...draft, match_title: title, selections: changesTitle ? [{ ...draft.selections[0], partida: title }] : draft.selections });
         }} maxLength={400} required /></label>
         <div className="form-grid">
-          <label>Banca<Select value={draft.bankroll_id} onChange={(event) => setDraft({ ...draft, bankroll_id: event.target.value, bookmaker_id: "" })} required>
+          <label>Banca<Select value={draft.bankroll_id} onChange={(event) => {
+            setEnteredUnits(null);
+            setDraft({ ...draft, bankroll_id: event.target.value, bookmaker_id: "" });
+          }} required>
             {bankrolls.map((bank) => <option key={bank.id} value={bank.id}>{bank.name}</option>)}
           </Select></label>
           <label>Casa de apostas<Select value={draft.bookmaker_id} onChange={(event) => set("bookmaker_id", event.target.value)}>
@@ -145,20 +163,26 @@ export function BetEditor({ mode, ticket, onClose, onDelete }) {
           </Select></label>
           <label>Registro da aposta<input type="datetime-local" step="60" value={draft.created_at} onChange={(event) => set("created_at", event.target.value)} required /></label>
           <label>Último jogo (horário de Brasília)<input type="datetime-local" value={draft.match_date} onChange={(event) => set("match_date", event.target.value)} /></label>
-          <div className="stake-field">
+          <div className="stake-field stake-editor">
             <div className="unit-shortcuts" role="group" aria-label="Atalhos de unidades para o valor apostado">
               {stakeUnits.map((units) => {
-                const suggested = roundMoney(units * (unitValue ?? 0));
-                return <button key={units} className="button" type="button" disabled={suggested < 0.01 || suggested > maxStake}
+                const suggested = amountFromUnits(units, unitValue);
+                return <button key={units} className="button" type="button" disabled={suggested == null || suggested < 0.01 || suggested > maxStake}
                   title={unitValue ? amountWithUnits(suggested, selectedBank) : "Configure a unidade da banca"}
-                  onClick={() => set("stake", suggested.toFixed(2))}>{units}u</button>;
+                  onClick={() => changeCash(suggested.toFixed(2))}>{units}u</button>;
               })}
             </div>
-            <label>Valor apostado<input type="number" min="0.01" max={maxStake} step="0.01" value={draft.stake}
-              onChange={(event) => set("stake", event.target.value)} required />
-              {unitValue ? (Number(draft.stake) > 0 && <small>Equivale a {formatUnits(draft.stake, unitValue)}</small>) :
-                <small>Defina um valor positivo para a unidade da banca.</small>}
-            </label>
+            <div className="form-grid">
+              <label>Valor apostado ({currency === "BRL" ? "R$" : currency})
+                <input type="number" min="0.01" max={maxStake} step="0.01" value={draft.stake}
+                  onChange={(event) => changeCash(event.target.value)} required />
+              </label>
+              <label>Unidades (u)
+                <input type="number" min="0" step="any" value={shownUnits} disabled={!unitValue}
+                  onChange={(event) => changeUnits(event.target.value)} onBlur={() => setEnteredUnits(null)} />
+              </label>
+            </div>
+            {!unitValue && <small>Defina um saldo inicial positivo ou uma unidade de valor fixo.</small>}
           </div>
           <label>Odd total<input type="number" min="1" max="99999999.9999" step="0.0001" value={draft.odds} onChange={(event) => set("odds", event.target.value)} required /></label>
           <label>Retorno se bater<input type="number" min="0" step="0.01" placeholder={String(returned)} value={draft.potential_return} onChange={(event) => set("potential_return", event.target.value)} /></label>

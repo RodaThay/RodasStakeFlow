@@ -34,6 +34,16 @@ export function periodRange(period, start, end, today = dayKey()) {
   }
 }
 
+export function previousPeriodRange(period, [from, to]) {
+  if (!from || !to || from > to) return null;
+  if (period === "month" || period === "previous") {
+    const currentMonth = from.slice(0, 7);
+    return [shiftMonth(currentMonth, -1) + "-01", shiftDay(currentMonth + "-01", -1)];
+  }
+  const length = (Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86400000 + 1;
+  return [shiftDay(from, -length), shiftDay(from, -1)];
+}
+
 export function inRange(value, [from, to]) {
   if (!value) return false;
   const key = dayKey(value);
@@ -61,6 +71,14 @@ export function summarize(bets) {
     averageProfit: closed.length ? profit / closed.length : null,
     bestOdds: green.length ? Math.max(...green.map((bet) => Number(bet.odds))) : null,
   };
+}
+
+export function periodPerformance(bets, dates) {
+  const results = summarize(bets.filter((bet) =>
+    bet.status !== "pendente" && inRange(bet.settled_at ?? bet.created_at, dates)));
+  const registered = bets.filter((bet) => inRange(bet.created_at, dates));
+  return { profit: results.profit, roi: results.roi, winRate: results.winRate, total: registered.length,
+    averageOdds: registered.length ? sum(registered, "odds") / registered.length : null };
 }
 
 export function settledDays(bets) {
