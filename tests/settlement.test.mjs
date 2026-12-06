@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { checkResults } from "../src/lib/sports/checkResults.js";
 import { ticketOutcome } from "../src/lib/sports/grading.js";
 import { normalizeFixture, providerFor } from "../src/lib/sports/providers.js";
+import { confirmsWebScore } from "../src/lib/sports/webScore.js";
 
 test("recognizes only terminal results and preserves scoring details for supported sports", () => {
   const fixtures = [
@@ -44,7 +45,21 @@ test("preserves explicit payouts and rejects inconsistent or unverifiable settle
   assert.equal(ticketOutcome(bet, [football, basketball], ["ganha", "pendente"]), null);
 });
 
-test("settles directly with Gemini Search and reports genuine Gemini errors", async (t) => {
+test("rejects web evidence from another date, an ambiguous prediction, or a different score", () => {
+  const match = { homeTeam: "HC Tambov", awayTeam: "Buran Voronezh", date: "2026-12-05T23:50:00Z" };
+  const source = { source: "DuckDuckGo", title: "HC Tambov vs Buran Voronezh", snippet: "Dec 5, 2026 — Final: 3-2" };
+  assert.equal(confirmsWebScore(source, match, "3-2"), true);
+  assert.equal(confirmsWebScore(source, match, "2-3"), false);
+  assert.equal(confirmsWebScore({ ...source, snippet: "Dec 5, 2025 — Final: 3-2" }, match, "3-2"), false);
+  assert.equal(confirmsWebScore({ ...source, snippet: "Dec 5, 2026 — Final score prediction: 3-2" }, match, "3-2"), false);
+  assert.equal(confirmsWebScore({ ...source, snippet: "2026-12-05 — Final: 3-2" }, match, "12-05"), false);
+  assert.equal(confirmsWebScore({ ...source, title: "HC Tambovsk vs Buran Voronezh" }, match, "3-2"), false);
+  assert.equal(confirmsWebScore({
+    ...source, title: "Тамбов — Буран", snippet: "05.12.2026 — матч завершён 3-2",
+  }, { ...match, homeTeam: "Тамбов", awayTeam: "Буран" }, "3-2"), true);
+});
+
+test("looks up web scores before Gemini and only settles with matching final evidence", async (t) => {
   const geminiLogs = t.mock.method(console, "log", () => {});
   const geminiErrorLogs = t.mock.method(console, "error", () => {});
   const previousEnv = {
@@ -83,24 +98,63 @@ test("settles directly with Gemini Search and reports genuine Gemini errors", as
     },
     ticket("quota", "Sierra x Tango"),
     ticket("invalid-json", "Quebec x Romeo"),
+    ticket("no-results", "No games x No results"),
   ];
   const updates = [];
   const cache = new Map();
   const searches = [];
+  const webSearches = [];
 
   const fetchMock = t.mock.method(globalThis, "fetch", async (input, options) => {
     const url = new URL(input);
     const method = options?.method ?? "GET";
     const payload = options?.body && JSON.parse(options.body);
+    if (url.hostname === "site.api.espn.com") {
+      assert.equal(url.pathname, "/apis/site/v2/sports/hockey/nhl/scoreboard");
+      assert.equal(url.searchParams.get("dates"), "20261204-20261206");
+      const event = (home, away, live) => ({
+        name: home + " vs " + away, date: matchDate,
+        competitions: [{
+          status: { type: { state: live ? "in" : "post", completed: !live } },
+          competitors: [away, home].map((team, index) => ({
+            homeAway: index === 0 ? "away" : "home", team: { displayName: team }, score: index === 0 ? "2" : "3",
+          })),
+        }],
+      });
+      return Response.json({ events: [event("Charlie", "Delta", true), event("Echo", "Foxtrot", false)] });
+    }
+    if (url.hostname === "html.duckduckgo.com") {
+      assert.match(options.headers["User-Agent"], /^Mozilla/);
+      const query = url.searchParams.get("q");
+      webSearches.push(query);
+      const [homeTeam, tail] = query.split(" vs ");
+      const awayTeam = tail.replace(" 2026-12-05 score result", "");
+      if (homeTeam === "No games") return new Response("<p>No results</p>");
+      const detail = homeTeam === "Mike" ? "Partida em andamento" : "Final";
+      return new Response(
+        '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fleague.example%2Fresults&amp;rut=123">' +
+        homeTeam + ' vs <b>' + awayTeam + '</b></a>' +
+        '<a class="result__snippet">Dec 5, 2026 &mdash; ' + detail + ': 3-2</a>',
+      );
+    }
     if (url.hostname === "generativelanguage.googleapis.com") {
       assert.equal(url.pathname, "/v1beta/models/gemini-3.5-flash-lite:generateContent");
       assert.equal(options.headers["x-goog-api-key"], "gemini-test");
-      assert.deepEqual(payload.tools, [{ googleSearch: {} }]);
+      assert.equal(payload.tools, undefined);
       assert.equal(payload.generationConfig?.responseMimeType, undefined);
       assert.equal(payload.generationConfig?.responseSchema, undefined);
-      const selection = JSON.parse(payload.contents[0].parts[0].text);
+      const { selection, sources } = JSON.parse(payload.contents[0].parts[0].text);
       searches.push(selection);
       const { homeTeam } = selection;
+      assert.equal(sources.length, 1);
+      if (["Charlie", "Echo"].includes(homeTeam)) {
+        assert.equal(sources[0].source, "ESPN");
+        assert.equal(sources[0].state, homeTeam === "Charlie" ? "live" : "final");
+        assert.equal(sources[0].score, "3-2");
+      } else {
+        assert.equal(sources[0].url, "https://league.example/results");
+        assert.match(sources[0].snippet, /^Dec 5, 2026 — /);
+      }
       if (homeTeam === "Sierra") {
         return Response.json({ error: {
           status: "RESOURCE_EXHAUSTED", message: "Quota exceeded for key gemini-test.",
@@ -109,17 +163,11 @@ test("settles directly with Gemini Search and reports genuine Gemini errors", as
 
       const status = { Charlie: "pending", India: "half_won" }[homeTeam] ?? "won";
       const score = status === "pending" ? "" : "3-2";
-      const reason = status === "pending" ? "Ao vivo: O jogo está em andamento." : "Final: 3-2. A linha foi confirmada.";
+      const reason = status === "pending" ? "Ao vivo: O jogo está em andamento." : "Final: 3-2. [1] A linha foi confirmada.";
       const part = { text: JSON.stringify({ status, score, reason }) };
       if (homeTeam === "Quebec") part.text = '{"status":"won",}';
       if (homeTeam === "HC Tambov") part.text = "Resultado encontrado:\n```json\n" + part.text + "\n```";
       const candidate = { finishReason: "STOP", content: { parts: [part] } };
-      if (homeTeam !== "Mike") {
-        candidate.groundingMetadata = {
-          groundingChunks: [{ web: { uri: "https://league.example/results" } }],
-          groundingSupports: [{ segment: { text: reason }, groundingChunkIndices: [0] }],
-        };
-      }
       return Response.json({ candidates: [candidate] });
     }
     assert.equal(url.hostname, "supabase.example");
@@ -147,7 +195,7 @@ test("settles directly with Gemini Search and reports genuine Gemini errors", as
 
   const db = createClient("https://supabase.example", "test", { auth: { persistSession: false, autoRefreshToken: false } });
   const simulation = await checkResults({ db, userId: "user-A", now, dryRun: true });
-  assert.equal(simulation.checked, 8);
+  assert.equal(simulation.checked, 9);
   assert.equal(simulation.settled, 3);
   assert.deepEqual(updates, []);
 
@@ -164,7 +212,8 @@ test("settles directly with Gemini Search and reports genuine Gemini errors", as
   const pending = (id) => report.pending.find((bet) => bet.id === id);
   assert.equal(pending("future").reason, "agendada");
   assert.equal(pending("conflict").reason, "registro_alterado");
-  assert.equal(pending("unconfirmed").detail, "Gemini Search: jogo não encontrado ou sem placar final na web");
+  assert.equal(pending("unconfirmed").detail, "Busca na web: jogo não encontrado ou sem placar final confirmado");
+  assert.equal(pending("no-results").reason, "resultado_final_nao_confirmado");
   assert.equal(pending("quota").detail, "Gemini fallback falhou: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
   assert.match(pending("invalid-json").detail, /^Gemini fallback falhou: O objeto JSON retornado é inválido\. .+/);
 
@@ -177,12 +226,17 @@ test("settles directly with Gemini Search and reports genuine Gemini errors", as
     market: "Total de games", pick: "Mais de 22.75", odd: 2,
   });
   assert.equal(searches.length, 7);
+  assert.deepEqual(webSearches.filter((query) => query.startsWith("HC Tambov")), [
+    "HC Tambov vs Buran Voronezh 2026-12-05 score result",
+  ]);
+  assert.equal(webSearches.some((query) => query.startsWith("Echo")), false);
+  assert.equal(fetchMock.mock.calls.filter(({ arguments: [input] }) => new URL(input).hostname === "site.api.espn.com").length, 1);
   assert.ok(fetchMock.mock.calls.every(({ arguments: [input] }) =>
-    ["supabase.example", "generativelanguage.googleapis.com"].includes(new URL(input).hostname)));
+    ["supabase.example", "site.api.espn.com", "html.duckduckgo.com", "generativelanguage.googleapis.com"].includes(new URL(input).hostname)));
   assert.ok(geminiLogs.mock.calls.some(({ arguments: [tag, raw] }) =>
-    tag === "[Gemini Search] HTTP 200" && raw.includes("groundingMetadata")));
+    tag === "[Gemini placar] HTTP 200" && raw.includes("Final: 3-2.")));
   assert.deepEqual(geminiErrorLogs.mock.calls.map(({ arguments: args }) => args), [[
-    "[Gemini Search] HTTP 429",
+    "[Gemini placar] HTTP 429",
     '{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for key [chave omitida]."}}',
   ]]);
 

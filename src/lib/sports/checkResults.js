@@ -4,7 +4,8 @@ import { normalize } from "../../utils/format.js";
 import { createResultCache } from "./resultCache.js";
 import { providerFor } from "./providers.js";
 import { ticketOutcome } from "./grading.js";
-import { findGroundedResult, groundedStatuses } from "./groundedResult.js";
+import { gradeWebResult, groundedStatuses } from "./groundedResult.js";
+import { normalizeParticipant, searchMatchScoreWeb } from "./webScore.js";
 
 export function settlementClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -62,11 +63,12 @@ export async function checkResults({
   const signal = AbortSignal.timeout(timeoutMs);
   const tickets = await pendingTickets(db, userId, signal);
   const cache = createResultCache(cacheDb);
+  const scoreboards = new Map();
   const summary = emptySummary(tickets);
 
-  async function resolveWithGeminiSearch(selection) {
+  async function resolveWithWebScore(selection) {
     const { sport, names, time, market, pick, odds } = selection;
-    if (names.length !== 2 || !names.every(normalize) || !normalize(sport) ||
+    if (names.length !== 2 || !names.every(normalizeParticipant) || !normalize(sport) ||
         !Number.isFinite(Date.parse(time)) || !market || !pick) return { reason: "dados_incompletos" };
     if (Date.parse(time) > now.valueOf()) return { reason: "agendada" };
     const key = process.env.GEMINI_API_KEY?.trim();
@@ -77,8 +79,18 @@ export async function checkResults({
     const [homeTeam, awayTeam] = names;
     const input = { homeTeam, awayTeam, sport, date: time, market, pick, odd: odds };
     const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    const matchHash = createHash("sha256").update(JSON.stringify([homeTeam, awayTeam, sport, time])).digest("hex");
+    const evidence = await cache("web-score:v1:" + matchHash,
+      (sources) => sources.some((source) => source.state === "final") ? 3600 : 285,
+      () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards), signal);
+    if (signal.aborted) return { reason: "limite_execucao" };
+    if (evidence.error === "consulta_em_andamento") return { reason: evidence.error };
+    if (evidence.error) return { reason: evidence.error, detail: evidence.detail };
+
     const seconds = (value) => value && value.status !== "pending" ? 3600 : 285;
-    const search = await cache("gemini-search:v4:" + hash, seconds, () => findGroundedResult(input, key, signal), signal);
+    const search = evidence.value?.length
+      ? await cache("gemini-web-grade:v1:" + hash, seconds, () => gradeWebResult(input, evidence.value, key, signal), signal)
+      : { value: null };
 
     if (signal.aborted) return { reason: "limite_execucao" };
     if (search.error === "consulta_em_andamento") return { reason: search.error };
@@ -87,10 +99,10 @@ export async function checkResults({
     }
     if (search.value?.status === "pending" && search.value.reason.startsWith("Ao vivo:")) return { reason: "ao_vivo" };
     if (!search.value || search.value.status === "pending") {
-      return { reason: "resultado_final_nao_confirmado", detail: "Gemini Search: jogo não encontrado ou sem placar final na web" };
+      return { reason: "resultado_final_nao_confirmado", detail: "Busca na web: jogo não encontrado ou sem placar final confirmado" };
     }
 
-    const id = "search:" + JSON.stringify([new Date(time).toISOString().slice(0, 10), ...names.map(normalize).sort()]);
+    const id = "search:" + JSON.stringify([new Date(time).toISOString().slice(0, 10), ...names.map(normalizeParticipant).sort()]);
     return {
       sport: providerFor(sport)?.code ?? normalize(sport), market, pick, odds,
       result: { id, names, state: "finished", data: { score: search.value.score } },
@@ -108,10 +120,10 @@ export async function checkResults({
     let failure;
     for (const { selection, index } of ordered) {
       if (signal.aborted) return { reason: "limite_execucao" };
-      const leg = await resolveWithGeminiSearch(selection);
+      const leg = await resolveWithWebScore(selection);
       if (leg.reason) {
         waiting ??= leg;
-        if (leg.reason === "erro_gemini" || leg.reason === "credencial_gemini_ausente") failure ??= leg;
+        if (leg.reason.startsWith("erro_") || leg.reason.startsWith("credencial_")) failure ??= leg;
       } else legs[index] = leg;
     }
     const ready = legs.filter(Boolean);
