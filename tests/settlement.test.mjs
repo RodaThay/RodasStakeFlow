@@ -95,6 +95,7 @@ test("accepts past scores from result sites without a final label and rejects li
 });
 
 test("queries both LiveScore dates and recognizes final status codes", async (t) => {
+  t.mock.method(console, "info", () => {});
   const date = "2026-12-05T23:50:00-03:00";
   const cases = [
     ["Futebol", "soccer", "FT"], ["Hoquei", "hockey", "AOT"], ["Hóquei", "hockey", "OT"],
@@ -103,7 +104,12 @@ test("queries both LiveScore dates and recognizes final status codes", async (t)
   ];
   let eps;
   const fetchMock = t.mock.method(globalThis, "fetch", async (_url, options) => {
-    assert.equal(options.headers["User-Agent"], "Mozilla/5.0");
+    assert.deepEqual(options.headers, {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      Accept: "application/json",
+      Origin: "https://www.livescore.com",
+      Referer: "https://www.livescore.com/",
+    });
     return Response.json({ Stages: [
       { Events: [] },
       { Events: [{ Eid: 7, T1: [{ Nm: "HC Támbov" }], T2: [{ Nm: "Buran Voronezh" }], Tr1: 0, Tr2: "4", Eps: eps }] },
@@ -115,7 +121,10 @@ test("queries both LiveScore dates and recognizes final status codes", async (t)
     const { sources, diagnostics } = await searchMatchScoreWeb("Tambov", "Buran Voronezh", sport, date);
     assert.equal(sources[0].score, "0-4");
     assert.equal(sources[0].title, "Tambov 0 - 4 Buran Voronezh (" + code + ")");
-    assert.deepEqual(diagnostics, []);
+    assert.deepEqual(diagnostics, [
+      "LiveScore [" + slug + " 20261205]: HTTP 200, 1 jogos",
+      "LiveScore [" + slug + " 20261206]: HTTP 200, 1 jogos",
+    ]);
     assert.deepEqual(fetchMock.mock.calls.slice(from).map(({ arguments: [url] }) => url), [
       "https://prod-public-api.livescore.com/v1/api/app/date/" + slug + "/20261205/-3?countryCode=BR&locale=en",
       "https://prod-public-api.livescore.com/v1/api/app/date/" + slug + "/20261206/-3?countryCode=BR&locale=en",
@@ -123,10 +132,41 @@ test("queries both LiveScore dates and recognizes final status codes", async (t)
   }
 });
 
+test("prefers exact LiveScore matches and rejects ambiguous club names or unconfirmed statuses", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const date = "2026-12-06T10:00:00Z";
+  const event = (id, opponent, status = "FT", phase) => ({
+    Eid: id, T1: [{ Nm: "BK Tambov" }], T2: [{ Nm: opponent }],
+    Eps: status, Epr: phase, Tr1: 0, Tr2: 4,
+  });
+  let matches = [];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ Stages: [{ Events: matches }] }));
+  const find = () => searchMatchScoreWeb("HC Tambov", "Buran Voronezh", "Hóquei", date);
+
+  matches = [event(1, "HK Buran"), event(2, "Buran Voronezh")];
+  assert.equal((await find()).sources[0].participants[1].name, "Buran Voronezh");
+  matches = [event(1, "HK Buran"), event(3, "Buran VHL")];
+  assert.equal((await find()).sources[0].participants[1].name, "HK Buran");
+  matches = [event(1, "Buran VHL"), event(3, "Buran Hockey")];
+  assert.deepEqual((await find()).sources, []);
+  matches = [event(1, "SC Buran VHL", "ENDED")];
+  assert.equal((await find()).sources[0].score, "0-4");
+  matches = [event(1, "HK Buran", "Completed", 2)];
+  assert.equal((await find()).sources[0].score, "0-4");
+
+  for (const status of ["NS", "1P", "2P", "3P", "HT", "Live", "Postp.", "Canc.", "Unknown"]) {
+    matches = [event(1, "HK Buran", status)];
+    assert.notEqual((await find()).sources[0].state, "final", status);
+  }
+  matches = [event(1, "HK Buran", "Postp.", 2)];
+  assert.equal((await find()).sources[0].state, "pending");
+});
+
 test("looks up web scores before Gemini and only settles with matching final evidence", async (t) => {
   const geminiLogs = t.mock.method(console, "log", () => {});
   const geminiErrorLogs = t.mock.method(console, "error", () => {});
   const sourceWarnings = t.mock.method(console, "warn", () => {});
+  const sourceLogs = t.mock.method(console, "info", () => {});
   const previousEnv = {
     SERPER_API_KEY: process.env.SERPER_API_KEY,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
@@ -179,14 +219,17 @@ test("looks up web scores before Gemini and only settles with matching final evi
     const payload = options?.body && JSON.parse(options.body);
     if (url.hostname === "prod-public-api.livescore.com") {
       assert.equal(method, "GET");
-      assert.equal(options.headers["User-Agent"], "Mozilla/5.0");
+      assert.equal(options.headers["User-Agent"], "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+      assert.equal(options.headers.Accept, "application/json");
+      assert.equal(options.headers.Origin, "https://www.livescore.com");
+      assert.equal(options.headers.Referer, "https://www.livescore.com/");
       assert.equal(url.search, "?countryCode=BR&locale=en");
       if (url.pathname.startsWith("/v1/api/app/date/tennis/")) {
         return new Response(null, { status: 403 });
       }
       if (url.pathname === hockeySchedule + "20261207/-3") {
         return Response.json({ Stages: [{ Events: [{
-          Eid: 7, T1: [{ Nm: "HC Búran Voronézh" }], T2: [{ Nm: "HC Támbov" }], Eps: "AOT", Tr1: 2, Tr2: 3,
+          Eid: 7, T1: [{ Nm: "HK Búran" }], T2: [{ Nm: "SK Támbov" }], Eps: "AOT", Tr1: 2, Tr2: 3,
         }] }] });
       }
       assert.equal(url.pathname, hockeySchedule + "20261206/-3");
@@ -329,16 +372,19 @@ test("looks up web scores before Gemini and only settles with matching final evi
   assert.equal(report.live[0].id, "live");
   assert.equal(report.live[0].detail, "LiveScore: OT");
   const pending = (id) => report.pending.find((bet) => bet.id === id);
+  const hockeyDiagnostics = "LiveScore [hockey 20261206]: HTTP 200, 2 jogos · LiveScore [hockey 20261207]: HTTP 200, 1 jogos";
   assert.equal(pending("future").reason, "agendada");
   assert.equal(pending("conflict").reason, "registro_alterado");
-  assert.equal(pending("unconfirmed").detail, "Gemini: Placar final ausente.");
+  assert.equal(pending("unconfirmed").detail, "Gemini: Placar final ausente. · " + hockeyDiagnostics);
   assert.equal(pending("unconfirmed-tennis").detail,
-    "Busca na web: jogo não encontrado ou sem placar final confirmado · LiveScore HTTP 403 [tennis, 2026-12-06] · LiveScore HTTP 403 [tennis, 2026-12-07]");
+    "Busca na web: jogo não encontrado ou sem placar final confirmado · LiveScore [tennis 20261206]: HTTP 403 · LiveScore [tennis 20261207]: HTTP 403");
   assert.deepEqual(sourceWarnings.mock.calls.map(({ arguments: args }) => args[0]).sort(), [
-    "LiveScore HTTP 403 [tennis, 2026-12-06]", "LiveScore HTTP 403 [tennis, 2026-12-07]",
+    "LiveScore [tennis 20261206]: HTTP 403", "LiveScore [tennis 20261207]: HTTP 403",
   ]);
+  assert.deepEqual(sourceLogs.mock.calls.map(({ arguments: args }) => args[0]).sort(), hockeyDiagnostics.split(" · "));
   assert.equal(pending("no-results").reason, "resultado_final_nao_confirmado");
-  assert.equal(pending("quota").detail, "Gemini fallback falhou: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
+  assert.equal(pending("quota").detail,
+    "Gemini fallback falhou: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida]. · " + hockeyDiagnostics);
   assert.match(pending("invalid-json").detail, /^Gemini fallback falhou: O objeto JSON retornado é inválido\. .+/);
 
   assert.deepEqual(searches.find(({ homeTeam }) => homeTeam === "HC Tambov"), {
@@ -376,7 +422,8 @@ test("looks up web scores before Gemini and only settles with matching final evi
   const webSearchCount = webSearches.length;
   delete process.env.SERPER_API_KEY;
   const noSerper = await checkResults({ db, userId: "user-A", now });
-  assert.equal(noSerper.pending.find(({ id }) => id === "unconfirmed")?.detail, "SERPER_API_KEY ausente nas variáveis de ambiente");
+  assert.equal(noSerper.pending.find(({ id }) => id === "unconfirmed")?.detail,
+    "SERPER_API_KEY ausente nas variáveis de ambiente · " + hockeyDiagnostics);
   assert.equal(noSerper.pending.find(({ id }) => id === "conflict")?.reason, "registro_alterado");
   assert.equal(webSearches.length, webSearchCount);
 

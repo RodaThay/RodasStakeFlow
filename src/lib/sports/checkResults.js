@@ -79,7 +79,7 @@ export async function checkResults({
     const [homeTeam, awayTeam] = names;
     const input = { homeTeam, awayTeam, sport, date: time, market, pick, odd: odds };
     const matchHash = createHash("sha256").update(JSON.stringify([homeTeam, awayTeam, sport, time])).digest("hex");
-    const evidence = await cache("web-score:v8:" + matchHash,
+    const evidence = await cache("web-score:v9:" + matchHash,
       ({ sources }) => sources.some((source) => source.state === "final" && source.source !== "Flashscore Mobile") ? 3600 : 120,
       () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards, now), signal);
     if (signal.aborted) return { reason: "limite_execucao" };
@@ -132,7 +132,7 @@ export async function checkResults({
     }
 
     if (signal.aborted) return { reason: "limite_execucao" };
-    if (search.error === "consulta_em_andamento") return { reason: search.error };
+    if (search.error === "consulta_em_andamento") return unresolved(search.error, "Consulta em andamento");
     if (search.error) {
       return unresolved("erro_gemini", "Gemini fallback falhou: " + (search.detail ?? search.error));
     }

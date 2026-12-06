@@ -13,7 +13,17 @@ const espnHost = "https://site.api.espn.com";
 const liveScoreSlugs = new Map([
   ["football", "soccer"], ["hockey", "hockey"], ["basketball", "basketball"], ["tennis", "tennis"],
 ]);
-const liveScoreFinals = new Set(["FT", "AOT", "AP", "OT", "SO", "FINISHED"]);
+const liveScoreHeaders = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+  Accept: "application/json",
+  Origin: "https://www.livescore.com",
+  Referer: "https://www.livescore.com/",
+};
+const liveScoreFinals = new Set(["FT", "AOT", "AET", "AP", "OT", "SO", "FINISHED", "FULL TIME", "FINAL", "ENDED"]);
+const liveScoreScheduled = /^(?:NS|NOT STARTED|SCHED\.?|SCHEDULED)$/;
+const liveScoreInPlay = /^(?:LIVE|HT|[12]H|P[1-3]|[1-3]P|BT|[1-5](?:ST|ND|RD|TH) (?:SET|PERIOD)|SET [1-5]|\d+(?:\+\d+)?['’]?)$/;
+const liveScoreInterrupted = /^(?:POSTP\.?|POSTPONED|CANC\.?|CANCELLED|CANCELED|SUSP\.?|SUSPENDED|ABANDONED)$/;
+const genericClubWords = new Set(["atletico", "athletic", "city", "dinamo", "dynamo", "inter", "lokomotiv", "real", "sporting", "united"]);
 const esportsAliases = new Set(["esports", "cs", "cs2", "csgo", "counterstrike", "lol", "leagueoflegends", "valorant"]);
 const mobileRoutes = new Map([
   ["football", "/"], ["hockey", "/hockey/"], ["basketball", "/basketball/"],
@@ -42,7 +52,7 @@ const dateFormatters = ["en-US", "en-GB", "pt-BR", "ru-RU"].flatMap((locale) =>
 const normalizeWords = (value) => String(value ?? "").normalize("NFD")
   .replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 export const normalizeParticipant = (value) => normalizeWords(value).replaceAll(" ", "");
-const cleanClubName = (name) => name.trim().replace(/^(?:(?:HC|FC|SC|AC|EC)[.\s-]+)+(?=\S)/i, "");
+const cleanClubName = (name) => name.trim().replace(/^(?:(?:HC|HK|FC|SC|SK|BK|AC|EC)[.\s-]+)+(?=\S)/i, "");
 
 async function request(url, signal, options) {
   const timeout = AbortSignal.timeout(6_000);
@@ -61,27 +71,47 @@ function ticketDay(date) {
   return /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0] ?? new Date(date).toISOString().slice(0, 10);
 }
 
-function liveScoreTeamMatches(team, name) {
-  return typeof team?.[0]?.Nm === "string" && normalizeParticipant(cleanClubName(team[0].Nm)) === name;
+function liveScoreTeamMatch(team, name) {
+  const fullName = typeof team?.[0]?.Nm === "string" ? normalizeWords(cleanClubName(team[0].Nm)) : "";
+  if (!fullName || !name) return 0;
+  if (fullName === name) return 3;
+
+  const squad = /\b(?:w|women|feminino|feminina|reserves?|u\d{2}|ii|iii)\b/g;
+  if (String(fullName.match(squad)) !== String(name.match(squad))) return 0;
+  if ((" " + fullName + " ").includes(" " + name + " ") || (" " + name + " ").includes(" " + fullName + " ")) return 2;
+
+  const [mainWord] = name.split(" ");
+  const clubSuffix = /\b(?:city|united)\b/;
+  const nameSuffix = name.match(clubSuffix)?.[0];
+  const resultSuffix = fullName.match(clubSuffix)?.[0];
+  if (nameSuffix && resultSuffix && nameSuffix !== resultSuffix) return 0;
+  return mainWord.length >= 3 && !genericClubWords.has(mainWord) && fullName.startsWith(mainWord + " ") ? 1 : 0;
 }
 
 function liveScoreIsFinal(event) {
-  return Number(event.Epr) !== 1 && liveScoreFinals.has(String(event.Eps ?? "").trim().toUpperCase());
+  const code = String(event.Eps ?? "").trim().toUpperCase();
+  return Boolean(code) && Number(event.Epr) !== 1 &&
+    !liveScoreScheduled.test(code) && !liveScoreInPlay.test(code) && !liveScoreInterrupted.test(code) &&
+    (liveScoreFinals.has(code) || Number(event.Epr) === 2);
 }
 
 async function liveScoreMatch(homeTeam, awayTeam, slug, date, signal, scoreboards) {
   const day = ticketDay(date);
   const schedules = await Promise.all([day, shiftDay(day, 1)].map(async (eventDay) => {
-    const url = "https://prod-public-api.livescore.com/v1/api/app/date/" + slug + "/" +
-      eventDay.replaceAll("-", "") + "/-3?countryCode=BR&locale=en";
+    const yyyymmdd = eventDay.replaceAll("-", "");
+    const prefix = "LiveScore [" + slug + " " + yyyymmdd + "]: ";
+    const url = "https://prod-public-api.livescore.com/v1/api/app/date/" + slug + "/" + yyyymmdd + "/-3?countryCode=BR&locale=en";
     if (!scoreboards.has(url)) {
-      scoreboards.set(url, request(url, signal, { headers: { "User-Agent": "Mozilla/5.0" } }).then(async (response) => {
-        const data = await response.json();
-        if (!Array.isArray(data?.Stages)) throw new Error("resposta sem lista de estágios");
-        return { events: data.Stages.flatMap((stage) => Array.isArray(stage?.Events) ? stage.Events : []) };
+      scoreboards.set(url, request(url, signal, { headers: liveScoreHeaders }).then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (!Array.isArray(data?.Stages)) throw new Error("HTTP " + response.status + ", resposta sem lista de estágios");
+        const events = data.Stages.flatMap((stage) => Array.isArray(stage?.Events) ? stage.Events : []);
+        const diagnostic = prefix + "HTTP " + response.status + ", " + events.length + " jogos";
+        console.info(diagnostic);
+        return { events, diagnostic };
       }).catch((error) => {
         const cause = error.cause?.code;
-        const diagnostic = "LiveScore " + error.message + (cause ? " (" + cause + ")" : "") + " [" + slug + ", " + eventDay + "]";
+        const diagnostic = prefix + error.message + (cause ? " (" + cause + ")" : "");
         console.warn(diagnostic);
         return { events: [], diagnostic };
       }));
@@ -91,27 +121,34 @@ async function liveScoreMatch(homeTeam, awayTeam, slug, date, signal, scoreboard
   }));
   const diagnostics = schedules.map(({ diagnostic }) => diagnostic).filter(Boolean);
 
-  const home = normalizeParticipant(cleanClubName(homeTeam));
-  const away = normalizeParticipant(cleanClubName(awayTeam));
+  const home = normalizeWords(cleanClubName(homeTeam));
+  const away = normalizeWords(cleanClubName(awayTeam));
+  function matchStrength(event, first, second) {
+    const homeMatch = liveScoreTeamMatch(event?.T1, first);
+    const awayMatch = liveScoreTeamMatch(event?.T2, second);
+    return homeMatch && awayMatch ? homeMatch + awayMatch : 0;
+  }
   const matches = new Map();
   for (const [index, { event, url, eventDay }] of schedules.flatMap(({ matches }) => matches).entries()) {
-    const direct = liveScoreTeamMatches(event?.T1, home) && liveScoreTeamMatches(event?.T2, away);
-    const reverse = liveScoreTeamMatches(event?.T1, away) && liveScoreTeamMatches(event?.T2, home);
+    const direct = matchStrength(event, home, away);
+    const reverse = matchStrength(event, away, home);
     if (direct === reverse) continue;
+    const strength = Math.max(direct, reverse);
     const id = event.Eid == null ? "row:" + index : String(event.Eid);
     const prior = matches.get(id);
-    if (prior && liveScoreIsFinal(prior.event) && !liveScoreIsFinal(event)) continue;
-    matches.set(id, { event, url, eventDay, reverse });
+    if (prior && (prior.strength > strength || liveScoreIsFinal(prior.event) && !liveScoreIsFinal(event))) continue;
+    matches.set(id, { event, url, eventDay, reverse: reverse > direct, strength });
   }
-  if (matches.size !== 1) return { diagnostics };
+  const ranked = [...matches.values()].sort((a, b) => b.strength - a.strength);
+  if (!ranked[0] || ranked[0].strength === ranked[1]?.strength) return { diagnostics };
 
-  const { event, url, eventDay, reverse } = matches.values().next().value;
+  const { event, url, eventDay, reverse } = ranked[0];
   const status = String(event.Eps ?? "").trim();
   const code = status.toUpperCase();
-  const isLive = Number(event.Epr) === 1 || /^(?:LIVE|HT|[12]H|P[1-3]|[1-3]P|BT|\d+(?:\+\d+)?['’]?)$/.test(code);
+  const isLive = Number(event.Epr) === 1 || liveScoreInPlay.test(code);
   if (!code && !isLive) return { diagnostics };
   if (!liveScoreIsFinal(event)) {
-    const state = isLive ? "inprogress" : /^(?:NS|NOT STARTED|SCHED\.?|SCHEDULED)$/.test(code) ? "notstarted" : "pending";
+    const state = isLive ? "inprogress" : liveScoreScheduled.test(code) ? "notstarted" : "pending";
     return { match: { source: "LiveScore", state, status }, diagnostics };
   }
 
