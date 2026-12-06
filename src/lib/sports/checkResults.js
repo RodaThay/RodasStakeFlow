@@ -5,6 +5,7 @@ import { normalize } from "../../utils/format.js";
 import { createResultCache } from "./resultCache.js";
 import { fetchFightResult, fetchFixtures, hasProviderKey, providerFor } from "./providers.js";
 import { gradeWithGemini, ticketOutcome } from "./grading.js";
+import { findGroundedResult, groundedStatuses } from "./groundedResult.js";
 
 export function settlementClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -44,10 +45,11 @@ function selectionInputs(ticket) {
     const time = selection?.data_hora || (single ? ticket.match_date : null);
     const market = typeof selection?.mercado === "string" ? selection.mercado.trim().slice(0, 400) : "";
     const pick = typeof selection?.palpite === "string" ? selection.palpite.trim().slice(0, 400) : "";
+    const sport = selection?.sport || selection?.esporte || ticket.sport;
     return {
-      names, time, market, pick,
+      names, time, market, pick, sport,
       odds: selection?.odd,
-      provider: providerFor(selection?.sport || selection?.esporte || ticket.sport),
+      provider: providerFor(sport),
     };
   });
 }
@@ -102,13 +104,35 @@ export async function checkResults({
   const summary = emptySummary(tickets);
   const today = now.toISOString().slice(0, 10);
 
+  async function inspectWithSearch(selection, providerReason) {
+    const { sport, names, time, market, pick, odds, provider } = selection;
+    if (Date.parse(time) > now.valueOf()) return { reason: "agendada" };
+    if (!process.env.GEMINI_API_KEY || !normalize(sport)) return { reason: providerReason };
+
+    const input = { sport, names, time, market, pick };
+    const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    const seconds = (value) => value && value.status !== "pending" ? 3600 : 285;
+    const search = await cache("gemini-search:v1:" + hash, seconds, () => findGroundedResult(input, signal), signal);
+
+    if (signal.aborted) return { reason: "limite_execucao" };
+    if (search.error) return { reason: search.error === "consulta_em_andamento" ? search.error : "erro_gemini" };
+    if (!search.value || search.value.status === "pending") return { reason: "resultado_final_nao_confirmado" };
+
+    const id = "search:" + JSON.stringify([new Date(time).toISOString().slice(0, 10), ...names.map(normalize).sort()]);
+    return {
+      sport: provider?.code ?? normalize(sport), market, pick, odds,
+      result: { id, names, state: "finished", data: { score: search.value.score } },
+      groundedStatus: groundedStatuses.get(search.value.status),
+    };
+  }
+
   async function inspect(selection) {
     const { provider, time } = selection;
-    if (!provider) return { reason: "esporte_sem_cobertura" };
-    if (!hasProviderKey(provider)) return { reason: "credencial_placar_ausente" };
     if (selection.names.length !== 2 || !selection.names.every(normalize) ||
         !Number.isFinite(Date.parse(time)) || !selection.market || !selection.pick) return { reason: "dados_incompletos" };
     if (Date.parse(time) > now.valueOf() + 86_400_000) return { reason: "agendada" };
+    if (!provider) return inspectWithSearch(selection, "esporte_sem_cobertura");
+    if (!hasProviderKey(provider)) return inspectWithSearch(selection, "credencial_placar_ausente");
     const day = new Date(time).toISOString().slice(0, 10);
     const days = [day, shiftDay(day, -1), shiftDay(day, 1)];
     const feeds = await Promise.all(days.map((date) => {
@@ -125,10 +149,9 @@ export async function checkResults({
     if (signal.aborted) return { reason: "limite_execucao" };
     const match = findMatch(selection, feeds.flatMap((feed) => feed.value ?? []));
     if (!match) {
-      if (Date.parse(time) > now.valueOf()) return { reason: "agendada" };
       const reason = feeds.some((feed) => feed.error === "data_fora_do_plano") ? "data_fora_do_plano" :
         feeds.some((feed) => feed.error) ? "erro_placar" : "partida_nao_identificada";
-      return { reason };
+      return inspectWithSearch(selection, reason);
     }
     if (match.state === "void") return { sport: provider.code, market: selection.market, pick: selection.pick, odds: selection.odds, result: match };
     if (match.state !== "finished") {
@@ -162,14 +185,18 @@ export async function checkResults({
     const ready = legs.filter(Boolean);
     if (!ready.length) return waiting;
 
-
-    const content = ready.map(({ odds, ...leg }) => leg);
-    const hash = createHash("sha256").update(JSON.stringify(content)).digest("hex");
-    const verdict = process.env.GEMINI_API_KEY
-      ? await cache("gemini-grade:v3:" + hash, 3600, () => gradeWithGemini(content, signal), signal)
-      : { error: "credencial_gemini_ausente" };
+    const content = ready.filter((leg) => !leg.groundedStatus).map(({ odds, ...leg }) => leg);
+    let verdict = {};
+    if (content.length) {
+      const hash = createHash("sha256").update(JSON.stringify(content)).digest("hex");
+      verdict = process.env.GEMINI_API_KEY
+        ? await cache("gemini-grade:v3:" + hash, 3600, () => gradeWithGemini(content, signal), signal)
+        : { error: "credencial_gemini_ausente" };
+    }
     if (signal.aborted) return { reason: "limite_execucao" };
-    const outcome = ticketOutcome(ticket, ready, verdict.value, Boolean(waiting));
+    let providerIndex = 0;
+    const decisions = ready.map((leg) => leg.groundedStatus ?? verdict.value?.[providerIndex++]);
+    const outcome = ticketOutcome(ticket, ready, decisions, Boolean(waiting));
     if (!outcome) {
       const reason = verdict.error === "credencial_gemini_ausente" ? verdict.error :
         verdict.error ? "erro_gemini" : "liquidacao_indeterminada";

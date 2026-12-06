@@ -44,10 +44,15 @@ test("preserves explicit payouts and rejects inconsistent or unverifiable settle
   assert.equal(ticketOutcome(bet, [football, basketball], ["ganha", "pendente"]), null);
 });
 
-test("checks adjacent dates, isolates sessions, leaves live games pending, and uses optimistic updates", async (t) => {
+test("settles provider and grounded results while protecting live games and concurrent edits", async (t) => {
   const previousFetch = globalThis.fetch;
-  const previousEnv = { API_SPORTS_KEY: process.env.API_SPORTS_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY };
+  const previousEnv = {
+    API_SPORTS_KEY: process.env.API_SPORTS_KEY,
+    API_TENNIS_KEY: process.env.API_TENNIS_KEY,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+  };
   process.env.API_SPORTS_KEY = "sports-test";
+  delete process.env.API_TENNIS_KEY;
   process.env.GEMINI_API_KEY = "gemini-test";
   t.after(() => {
     globalThis.fetch = previousFetch;
@@ -69,6 +74,7 @@ test("checks adjacent dates, isolates sessions, leaves live games pending, and u
   const updates = [];
   const fixtureDays = [];
   const cache = new Map();
+  const searches = [];
   let modelCalls = 0;
 
   function game(id, names, status) {
@@ -93,6 +99,30 @@ test("checks adjacent dates, isolates sessions, leaves live games pending, and u
       return Response.json({ response: rows, errors: [] });
     }
     if (url.hostname === "generativelanguage.googleapis.com") {
+      if (payload.tools) {
+        assert.match(url.pathname, /gemini-2\.5-flash:generateContent$/);
+        assert.equal(options.headers["x-goog-api-key"], "gemini-test");
+        assert.deepEqual(payload.tools, [{ googleSearch: {} }]);
+        const selection = JSON.parse(payload.contents[0].parts[0].text);
+        searches.push(selection);
+        const [first] = selection.names;
+        const status = { India: "half_won", Kilo: "pending", Mike: "won", Oscar: "won", Quebec: "won" }[first];
+        assert.ok(status, first);
+        const score = status === "pending" ? "" : "3-2";
+        const reason = {
+          Kilo: "O jogo está em andamento.",
+          Oscar: "Parcial: 3-2. O jogo ainda está em andamento.",
+        }[first] ?? "Final: 3-2. A linha foi confirmada.";
+        const candidate = { finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ status, score, reason }) }] } };
+        if (first === "Quebec") candidate.content.parts[0].text += " texto extra";
+        if (first !== "Mike") {
+          candidate.groundingMetadata = {
+            groundingChunks: [{ web: { uri: "https://league.example/results" } }],
+            groundingSupports: [{ segment: { text: reason }, groundingChunkIndices: [0] }],
+          };
+        }
+        return Response.json({ candidates: [candidate] });
+      }
       assert.match(url.pathname, /gemini-3\.5-flash-lite/);
       modelCalls++;
       const [leg] = JSON.parse(payload.contents[0].parts[0].text);
@@ -138,4 +168,41 @@ test("checks adjacent dates, isolates sessions, leaves live games pending, and u
   assert.deepEqual(updates, [{ id: "won", status: "ganha", payout_override: null }]);
   assert.equal(modelCalls, 2);
   assert.deepEqual(fixtureDays.sort(), ["2026-12-04", "2026-12-05", "2026-12-06"]);
+
+  const mixed = {
+    ...ticket("mixed", "Hóquei", "Múltipla"), bet_type: "multipla", potential_return: 100,
+    selections: [
+      { partida: "India x Juliet", data_hora: matchDate, esporte: "Tênis", mercado: "Total de games", palpite: "Mais de 22.75", odd: 2 },
+      { partida: "Alpha x Bravo", data_hora: matchDate, mercado: "Vencedor", palpite: "Mandante", odd: 2.5 },
+    ],
+  };
+  bets.splice(0, bets.length, mixed,
+    ticket("missing-match", "Hóquei", "Mike x November"),
+    ticket("live-search", "Críquete", "Kilo x Lima"),
+    ticket("nonfinal-search", "Hóquei", "Oscar x Papa"),
+    ticket("invalid-json", "Hóquei", "Quebec x Romeo"));
+
+  const fallback = await checkResults({ db, userId: "user-A", now });
+  assert.equal(fallback.settled, 1);
+  assert.equal(fallback.halfWon, 1);
+  assert.deepEqual(updates.at(-1), { id: "mixed", status: "meia_ganha", payout_override: 75 });
+  assert.deepEqual(fallback.pending.map(({ reason }) => reason), Array(4).fill("resultado_final_nao_confirmado"));
+  assert.equal(searches.length, 5);
+  assert.deepEqual(searches.find(({ sport }) => sport === "Tênis"), {
+    sport: "Tênis", names: ["India", "Juliet"], time: matchDate, market: "Total de games", pick: "Mais de 22.75",
+  });
+  assert.equal(modelCalls, 2);
+
+  delete process.env.API_SPORTS_KEY;
+  bets.splice(0, bets.length, ticket("no-sports-key", "Hóquei", "India x Juliet"));
+  const noKey = await checkResults({ db, userId: "user-A", now, dryRun: true });
+  assert.equal(noKey.halfWon, 1);
+  assert.equal(searches.length, 6);
+  assert.equal(fixtureDays.length, 3);
+
+  delete process.env.GEMINI_API_KEY;
+  const noGemini = await checkResults({ db, userId: "user-A", now });
+  assert.equal(noGemini.settled, 0);
+  assert.equal(noGemini.pending[0].reason, "credencial_placar_ausente");
+  assert.equal(searches.length, 6);
 });

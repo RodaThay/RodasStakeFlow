@@ -64,6 +64,7 @@ const resultReasons = {
   partida_nao_identificada: "Partida não identificada com segurança", erro_placar: "Placar indisponível",
   data_fora_do_plano: "Data fora da cobertura do plano", status_desconhecido: "Status do jogo desconhecido",
   placar_incompleto: "Placar incompleto", erro_gemini: "Gemini indisponível",
+  resultado_final_nao_confirmado: "Resultado final sem confirmação",
   liquidacao_indeterminada: "Mercado exige revisão manual", limite_execucao: "Aguardando próxima verificação",
   registro_alterado: "Bilhete atualizado em outra sessão", erro_ao_gravar: "Falha ao salvar a baixa",
 };

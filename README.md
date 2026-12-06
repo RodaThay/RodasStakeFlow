@@ -35,11 +35,13 @@ O campo Esporte da aposta deve identificar a modalidade. Preencha as partidas no
 
 A API-Sports atende futebol, hóquei, basquete, vôlei, handebol, beisebol, MMA e rugby. Para tênis, configure `API_TENNIS_KEY` da [API Tennis](https://api-tennis.com/documentation). O plano gratuito da API-Sports pode restringir as datas disponíveis. Partidas oficialmente canceladas ou adiadas são anuladas pela regra do RodasFlow. Jogos em andamento, suspensos, sem dados conclusivos ou com mercado ambíguo seguem pendentes.
 
+Sem a chave do provedor da modalidade ou sem uma partida correspondente, a conferência usa `GEMINI_API_KEY` para buscar o placar oficial com Google Search. Esse caminho só aceita uma liquidação quando a resposta confirma o encerramento e cita uma fonte para o placar final. [Grounding com Google Search](https://ai.google.dev/gemini-api/docs/google-search)
+
 ## GitHub Actions
 
 Coloque o conteúdo da pasta do projeto na raiz do repositório para o GitHub encontrar [.github/workflows/settle-bets.yml](.github/workflows/settle-bets.yml). Na branch padrão, o workflow é agendado aos 5 e 35 minutos de cada hora. O GitHub pode atrasar a execução. O workflow continua com as abas fechadas. A hospedagem na Vercel Hobby usa o GitHub Actions para as verificações em segundo plano.
 
-Em **Settings → Secrets and variables → Actions**, configure NEXT_PUBLIC_SUPABASE_URL em **Variables**. Em **Secrets**, configure SUPABASE_SERVICE_ROLE_KEY, API_SPORTS_KEY e GEMINI_API_KEY. Inclua `API_TENNIS_KEY` se usar tênis.
+Em **Settings → Secrets and variables → Actions**, configure `NEXT_PUBLIC_SUPABASE_URL` em **Variables**. Em **Secrets**, configure `SUPABASE_SERVICE_ROLE_KEY` e `GEMINI_API_KEY`. Inclua `API_SPORTS_KEY` ou `API_TENNIS_KEY` para consultar diretamente os respectivos provedores.
 
 Para testar a classificação sem alterar as apostas, execute `npm run settle -- --dry-run` ou dispare o workflow manualmente com a opção de simulação. A simulação pode consultar os provedores e atualizar o cache.
 
