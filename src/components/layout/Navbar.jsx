@@ -25,7 +25,7 @@ export function Navbar() {
       <ChevronRight size={14} aria-hidden />
       <strong>{titles[path]}</strong>
     </div>
-    <div className="global-filters">
+    <div className="global-filters" data-select-group>
       <CustomSelect icon={Wallet} aria-label="Banca" value={bankroll?.id ?? ""} onValueChange={selectBankroll}
         options={bankrolls.length ? bankrolls.map((bank) => ({ value: bank.id, label: bank.name })) : [{ value: "", label: "Sem banca" }]} />
       <div className="bank-actions header-bank-actions">

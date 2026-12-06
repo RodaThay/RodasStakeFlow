@@ -4,8 +4,11 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { Check, ChevronDown } from "lucide-react";
 import { normalize } from "@/utils/format";
 
+let closeOpenSelect = null;
+
 function positionMenu(anchor, menu) {
   const rect = anchor.getBoundingClientRect();
+  const verticalAnchor = anchor.closest("[data-select-group]")?.getBoundingClientRect() ?? rect;
   const viewport = window.visualViewport;
   const leftEdge = viewport?.offsetLeft ?? 0;
   const topEdge = viewport?.offsetTop ?? 0;
@@ -19,13 +22,13 @@ function positionMenu(anchor, menu) {
   menu.style.maxWidth = Math.min(Math.max(rect.width, 352), maxWidth) + "px";
   menu.style.removeProperty("max-height");
   const height = menu.getBoundingClientRect().height;
-  const below = Math.max(0, bottomEdge - rect.bottom - gap - margin);
-  const above = Math.max(0, rect.top - topEdge - gap - margin);
+  const below = Math.max(0, bottomEdge - verticalAnchor.bottom - gap - margin);
+  const above = Math.max(0, verticalAnchor.top - topEdge - gap - margin);
   const placeAbove = below < height && above > below;
   const available = placeAbove ? above : below;
 
   if (available < height) menu.style.maxHeight = available + "px";
-  menu.style.top = Math.max(topEdge + margin, placeAbove ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + "px";
+  menu.style.top = Math.max(topEdge + margin, placeAbove ? verticalAnchor.top - gap - menu.offsetHeight : verticalAnchor.bottom + gap) + "px";
   menu.style.left = Math.max(leftEdge + margin, Math.min(rect.left, rightEdge - menu.offsetWidth - margin)) + "px";
 }
 
@@ -64,14 +67,17 @@ export function CustomSelect({
   function show(index = -1) {
     if (disabled) return;
     if (!menu.current.matches(":popover-open")) {
+      closeOpenSelect?.();
       trigger.current?.focus({ preventScroll: true });
       menu.current.showPopover();
+      closeOpenSelect = close;
     }
     setOpen(true);
     setActive(index);
   }
 
-  const close = useCallback(() => {
+  const close = useCallback(function closeSelect() {
+    if (closeOpenSelect === closeSelect) closeOpenSelect = null;
     if (menu.current?.matches(":popover-open")) menu.current.hidePopover();
     setOpen(false);
     setFiltering(false);
@@ -79,8 +85,9 @@ export function CustomSelect({
     typeahead.current = { text: "", time: 0 };
   }, []);
 
-  function toggle() {
-    if (open) close();
+  function toggle(event) {
+    event.stopPropagation();
+    if (menu.current.matches(":popover-open")) close();
     else show(editable ? -1 : items.findIndex((option) => option.value === current && !option.disabled));
   }
 
@@ -129,6 +136,10 @@ export function CustomSelect({
       viewport?.removeEventListener("scroll", reposition);
     };
   }, [open, close]);
+
+  useEffect(() => () => {
+    if (closeOpenSelect === close) closeOpenSelect = null;
+  }, [close]);
 
   function onKeyDown(event) {
     const { key } = event;
@@ -193,7 +204,7 @@ export function CustomSelect({
           show();
         }} />
       <button type="button" tabIndex={-1} disabled={disabled} aria-label={"Mostrar opções de " + labelText}
-        onClick={() => { trigger.current.focus(); toggle(); }}>{arrow}</button>
+        onClick={toggle}>{arrow}</button>
     </div> : <button {...a11y} ref={(node) => { anchor.current = node; trigger.current = node; }}
       type="button" className="custom-select-trigger" onClick={toggle}>
       {leading}

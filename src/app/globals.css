@@ -112,8 +112,8 @@ small { font-size: .8125rem; color: var(--muted); }
 .avatar { display: grid; place-items: center; min-width: 33px; height: 33px; border-radius: 50%; background: var(--green-pale); color: var(--green-strong); font-size: .78rem; font-weight: 700; }
 .account-email { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8125rem; color: var(--muted); }
 
-.app-main { min-width: 0; }
-.topbar { min-height: 71px; background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px clamp(15px, 3vw, 38px); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.app-main { min-width: 0; isolation: isolate; }
+.topbar { position: relative; z-index: 40; min-height: 71px; background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px clamp(15px, 3vw, 38px); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .breadcrumb, .global-filters, .custom-dates { display: flex; align-items: center; gap: 9px; }
 .breadcrumb { color: var(--muted); font-size: .875rem; }
 .breadcrumb strong { color: var(--ink); font-weight: 600; }
