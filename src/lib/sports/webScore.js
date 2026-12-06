@@ -1,6 +1,6 @@
 import { shiftDay } from "../../utils/analytics.js";
 import { normalize } from "../../utils/format.js";
-import { providerFor } from "./providers.js";
+import { normalizeFixture, providerFor } from "./providers.js";
 
 const espnLeagues = new Map([
   ["baseball", "baseball/mlb"],
@@ -10,6 +10,15 @@ const espnLeagues = new Map([
   ["nfl", "football/nfl"],
 ]);
 const espnHost = "https://site.api.espn.com";
+const apiSportsEndpoints = new Map([
+  ["football", "https://v3.football.api-sports.io/fixtures"],
+  ["hockey", "https://v1.hockey.api-sports.io/games"],
+  ["basketball", "https://v1.basketball.api-sports.io/games"],
+  ["volleyball", "https://v1.volleyball.api-sports.io/games"],
+  ["handball", "https://v1.handball.api-sports.io/games"],
+]);
+const apiSportsFootballFinals = new Set(["FT", "AET", "PEN"]);
+const apiSportsGameFinals = new Set(["FT", "AOT", "AP", "PEN"]);
 const liveScoreSlugs = new Map([
   ["football", "soccer"], ["hockey", "hockey"], ["basketball", "basketball"], ["tennis", "tennis"],
 ]);
@@ -69,6 +78,86 @@ async function request(url, signal, options) {
 
 function ticketDay(date) {
   return /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0] ?? new Date(date).toISOString().slice(0, 10);
+}
+
+async function apiSportsMatch(homeTeam, awayTeam, provider, date, key, signal, scoreboards) {
+  if (!key) return { diagnostics: ["API-Sports: API_SPORTS_KEY ausente nas variáveis de ambiente"] };
+
+  const sport = provider.code;
+  const endpoint = apiSportsEndpoints.get(sport);
+  const day = ticketDay(date);
+  const schedules = await Promise.all([day, shiftDay(day, 1)].map(async (eventDay) => {
+    const url = endpoint + "?date=" + eventDay;
+    const prefix = "API-Sports [" + sport + " " + eventDay + "]: ";
+    if (!scoreboards.has(url)) {
+      scoreboards.set(url, request(url, signal, { headers: { "x-apisports-key": key } }).then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (Object.keys(data?.errors ?? {}).length) {
+          throw new Error("HTTP " + response.status + ", " + JSON.stringify(data.errors));
+        }
+        if (!Array.isArray(data?.response)) throw new Error("HTTP " + response.status + ", resposta sem lista de jogos");
+        const diagnostic = prefix + "HTTP " + response.status + ", " + data.response.length + " jogos";
+        console.info(diagnostic);
+        return { rows: data.response, diagnostic };
+      }).catch((error) => {
+        const cause = error.cause?.code;
+        const message = error.message.replaceAll(key, "[chave omitida]").slice(0, 300);
+        const diagnostic = prefix + message + (cause ? " (" + cause + ")" : "");
+        console.warn(diagnostic);
+        return { rows: [], diagnostic };
+      }));
+    }
+    const { rows, diagnostic } = await scoreboards.get(url);
+    return { rows, eventDay, url, diagnostic };
+  }));
+
+  const diagnostics = schedules.map(({ diagnostic }) => diagnostic);
+  const teams = [homeTeam, awayTeam].map((name) => normalizeParticipant(cleanClubName(name)));
+  const football = sport === "football";
+  const finals = football ? apiSportsFootballFinals : apiSportsGameFinals;
+  const matches = new Map();
+  for (const { rows, eventDay, url } of schedules) {
+    for (const [index, row] of rows.entries()) {
+      if (!row || typeof row !== "object") continue;
+      const fixture = normalizeFixture(provider, row);
+      const names = fixture.names.map((name) => typeof name === "string" ? normalizeParticipant(cleanClubName(name)) : "");
+      const direct = teams.every((team, side) => team === names[side]);
+      const reverse = teams.every((team, side) => team === names[1 - side]);
+      if (direct === reverse) continue;
+      const status = String(fixture.status ?? "").trim().toUpperCase();
+      const id = fixture.id == null ? eventDay + ":" + index : String(fixture.id);
+      const prior = matches.get(id);
+      if (prior && finals.has(prior.status) && !finals.has(status)) continue;
+      matches.set(id, { fixture, status, reverse, eventDay, url });
+    }
+  }
+
+  if (matches.size !== 1) {
+    diagnostics.push(matches.size ? "API-Sports: mais de uma partida compatível" : "API-Sports: partida não localizada");
+    return { diagnostics };
+  }
+  const { fixture, status, reverse, eventDay, url } = matches.values().next().value;
+  if (!finals.has(status)) {
+    diagnostics.push("API-Sports: partida sem status final (" + (status || "desconhecido") + ")");
+    return { diagnostics };
+  }
+
+  const rawScore = football ? fixture.data.goals : fixture.data.score;
+  const score = [rawScore?.home, rawScore?.away].map((value) => value?.total ?? value);
+  if (!score.every((value) => /^\d+$/.test(value ?? ""))) {
+    diagnostics.push("API-Sports: placar final incompleto (" + status + ")");
+    return { diagnostics };
+  }
+  const [home, away] = reverse ? [...score].reverse() : score;
+  return {
+    match: {
+      source: "API-Sports", url, date: fixture.date ?? eventDay, status, state: "final", score: home + "-" + away,
+      title: homeTeam + " " + home + " - " + away + " " + awayTeam + " (FINAL)",
+      participants: fixture.names.map((name, index) => ({ name, side: index === 0 ? "home" : "away", score: score[index] })),
+      scoreDetails: fixture.data.score, periods: fixture.data.periods,
+    },
+    diagnostics,
+  };
 }
 
 function liveScoreTeamMatch(team, name) {
@@ -319,21 +408,28 @@ export async function searchSerperScores(homeTeam, awayTeam, sport, signal, broa
 }
 
 export async function searchMatchScoreWeb(homeTeam, awayTeam, sport, date, signal, scoreboards = new Map(), now = new Date()) {
-  const sportCode = providerFor(sport)?.code ?? normalize(sport);
+  const provider = providerFor(sport);
+  const sportCode = provider?.code ?? normalize(sport);
+  let diagnostics = [];
+  if (apiSportsEndpoints.has(sportCode)) {
+    const result = await apiSportsMatch(homeTeam, awayTeam, provider, date, process.env.API_SPORTS_KEY?.trim(), signal, scoreboards);
+    if (result.match) return { sources: [result.match], diagnostics: result.diagnostics };
+    diagnostics = result.diagnostics;
+  }
   const slug = liveScoreSlugs.get(sportCode);
   if (slug) {
-    const { match, diagnostics } = await liveScoreMatch(homeTeam, awayTeam, slug, date, signal, scoreboards);
-    return { sources: match ? [match] : [], diagnostics };
+    const result = await liveScoreMatch(homeTeam, awayTeam, slug, date, signal, scoreboards);
+    return { sources: result.match ? [result.match] : [], diagnostics: [...diagnostics, ...result.diagnostics] };
   }
   const league = espnLeagues.get(sportCode);
   let espn;
   if (league) {
     espn = await espnScore(homeTeam, awayTeam, league, date, signal, scoreboards).catch(() => null);
-    if ((espn?.state === "final" && espn.score) || espn?.state === "live") return { sources: [espn], diagnostics: [] };
+    if ((espn?.state === "final" && espn.score) || espn?.state === "live") return { sources: [espn], diagnostics };
   }
   const route = mobileRoutes.get(esportsAliases.has(sportCode) ? "esports" : sportCode);
   const mobile = route && await flashscoreMobile(homeTeam, awayTeam, route, date, now, signal, scoreboards);
-  return { sources: [mobile, espn].filter(Boolean), diagnostics: [] };
+  return { sources: [mobile, espn].filter(Boolean), diagnostics };
 }
 
 function isScoreSite(url) {
@@ -383,7 +479,7 @@ function mentionsDate(text, dates) {
 }
 
 function verifiedScores(source, match, now) {
-  if (["LiveScore", "Flashscore Mobile", "ESPN"].includes(source?.source)) return source.state === "final" && source.score ? [source.score] : [];
+  if (["API-Sports", "LiveScore", "Flashscore Mobile", "ESPN"].includes(source?.source)) return source.state === "final" && source.score ? [source.score] : [];
   if (source?.source !== "Serper") return [];
   const teams = namesFor(match);
   const day = new Date(match.date);

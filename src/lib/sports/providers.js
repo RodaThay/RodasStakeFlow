@@ -55,7 +55,8 @@ export function normalizeFixture(provider, row) {
 
   const fixture = row.fixture ?? row;
   const status = fixture.status?.short ?? fixture.status?.long ?? fixture.status;
-  const date = fixture.date ?? (Number.isFinite(fixture.timestamp) ? new Date(fixture.timestamp * 1000).toISOString() : null);
+  const start = new Date(fixture.timestamp * 1000);
+  const date = fixture.date ?? (Number.isFinite(fixture.timestamp) && Number.isFinite(start.valueOf()) ? start.toISOString() : null);
   const fighters = code === "mma" ? namesFromFighters(row.fighters) : null;
   return {
     id: fixture.id, date, day: /^\d{4}-\d{2}-\d{2}/.exec(date ?? "")?.[0],

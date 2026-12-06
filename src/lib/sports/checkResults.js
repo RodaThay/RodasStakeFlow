@@ -79,7 +79,8 @@ export async function checkResults({
     const [homeTeam, awayTeam] = names;
     const input = { homeTeam, awayTeam, sport, date: time, market, pick, odd: odds };
     const matchHash = createHash("sha256").update(JSON.stringify([homeTeam, awayTeam, sport, time])).digest("hex");
-    const evidence = await cache("web-score:v9:" + matchHash,
+    const apiSportsConfigured = process.env.API_SPORTS_KEY?.trim() ? "api-sports" : "no-api-sports";
+    const evidence = await cache("web-score:v10:" + apiSportsConfigured + ":" + matchHash,
       ({ sources }) => sources.some((source) => source.state === "final" && source.source !== "Flashscore Mobile") ? 3600 : 120,
       () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards, now), signal);
     if (signal.aborted) return { reason: "limite_execucao" };
@@ -89,7 +90,7 @@ export async function checkResults({
     async function grade(sources) {
       if (!sources.length) return { value: null };
       const hash = createHash("sha256").update(JSON.stringify([input, sources])).digest("hex");
-      return cache("gemini-web-grade:v9:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
+      return cache("gemini-web-grade:v10:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
         () => gradeWebResult(input, sources, key, signal, now), signal);
     }
 
@@ -99,9 +100,9 @@ export async function checkResults({
     if (liveScore && liveScore.state !== "final") {
       const reason = { inprogress: "ao_vivo", notstarted: "agendada" }[liveScore.state] ?? "resultado_final_nao_confirmado";
       const detail = liveScore.status ? "LiveScore: " + liveScore.status : undefined;
-      return { reason, detail };
+      return unresolved(reason, detail);
     }
-    const hasDirectResult = sources.some((source) => ["LiveScore", "ESPN"].includes(source.source) &&
+    const hasDirectResult = sources.some((source) => ["API-Sports", "LiveScore", "ESPN"].includes(source.source) &&
       (source.state === "live" || (source.state === "final" && source.score)));
     let search = await grade(sources);
     let searchError;

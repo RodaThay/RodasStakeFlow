@@ -31,7 +31,7 @@ Ao abrir o **Dashboard** ou o **Histórico**, a sessão dispara a conferência e
 
 O endpoint `POST /api/settle-bets` verifica as apostas pendentes da sessão. Um agendador externo também pode chamar o endpoint enviando `x-cron-secret` com o valor de `CRON_SECRET` para verificar todos os usuários. Mantenha esse valor apenas no servidor e no agendador. O GitHub Actions usa o mesmo módulo diretamente, sem precisar chamar a rota.
 
-Preencha o esporte, os participantes no formato Time A x Time B e a data e hora de cada seleção. Para futebol, hóquei, basquete e tênis, o servidor consulta o LiveScore na data do bilhete e no dia seguinte. Se a partida não estiver disponível, a busca segue pelo Serper com a mesma janela de datas. A ESPN e o Flashscore Mobile atendem outras modalidades configuradas antes do Serper. Configure `SERPER_API_KEY` e `GEMINI_API_KEY` em `.env.local` e no ambiente da Vercel. O `gemini-3.5-flash-lite` recebe os dados da partida e a seleção para avaliar o mercado. A liquidação exige um placar final confirmado. Se nenhuma fonte confirmar o placar, a pendência exibe o status HTTP e a contagem de jogos do LiveScore por data, quando disponíveis.
+Preencha o esporte, os participantes no formato Time A x Time B e a data e hora de cada seleção. Com `API_SPORTS_KEY`, futebol, hóquei, basquete, vôlei e handebol são pesquisados primeiro na API-Sports, na data do bilhete e no dia seguinte. Se ela não confirmar o placar, o fluxo segue pelas fontes disponíveis para a modalidade, incluindo LiveScore e Serper. Configure `API_SPORTS_KEY`, `SERPER_API_KEY` e `GEMINI_API_KEY` em `.env.local` e no ambiente da Vercel. O `gemini-3.5-flash-lite` recebe o placar e a seleção para avaliar o mercado. Se nenhuma fonte confirmar a liquidação, a pendência mostra os diagnósticos das consultas.
 
 Linhas asiáticas de quarto de ponto são divididas nas linhas adjacentes. Em múltiplas, pernas anuladas têm fator 1, uma perda total derruba o bilhete e meias liquidações alteram o retorno bruto. O ajuste automático depende de odds individuais que reproduzam o retorno original. Um cash out é reconhecido pelo comprovante do valor recebido no print ou registrado manualmente.
 
@@ -39,7 +39,7 @@ Linhas asiáticas de quarto de ponto são divididas nas linhas adjacentes. Em m�
 
 Coloque o conteúdo da pasta do projeto na raiz do repositório para o GitHub encontrar [.github/workflows/settle-bets.yml](.github/workflows/settle-bets.yml). Na branch padrão, o workflow é agendado aos 5 e 35 minutos de cada hora. O GitHub pode atrasar a execução. O workflow continua com as abas fechadas. A hospedagem na Vercel Hobby usa o GitHub Actions para as verificações em segundo plano.
 
-Em **Settings → Secrets and variables → Actions**, configure `NEXT_PUBLIC_SUPABASE_URL` em **Variables**. Em **Secrets**, configure `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY` e `SERPER_API_KEY`.
+Em **Settings → Secrets and variables → Actions**, configure `NEXT_PUBLIC_SUPABASE_URL` em **Variables**. Em **Secrets**, configure `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, `API_SPORTS_KEY` e `SERPER_API_KEY`.
 
 Para testar a classificação sem alterar as apostas, execute `npm run settle -- --dry-run` ou dispare o workflow manualmente com a opção de simulação. A simulação pode consultar o Gemini e atualizar o cache.
 
