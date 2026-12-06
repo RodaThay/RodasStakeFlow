@@ -49,6 +49,7 @@ test("rejects web evidence from another date, an ambiguous prediction, or a diff
   const match = { homeTeam: "HC Tambov", awayTeam: "Buran Voronezh", date: "2026-12-05T23:50:00Z" };
   const source = { source: "Serper", title: "HC Tambov vs Buran Voronezh", snippet: "Dec 5, 2026 — Final: 3-2" };
   assert.equal(confirmsWebScore(source, match, "3-2"), true);
+  assert.equal(confirmsWebScore({ ...source, title: "Tambov vs Buran Voronezh" }, match, "3-2"), true);
   assert.equal(confirmsWebScore(source, match, "2-3"), false);
   assert.equal(confirmsWebScore({ ...source, snippet: "Dec 5, 2025 — Final: 3-2" }, match, "3-2"), false);
   assert.equal(confirmsWebScore({ ...source, snippet: "Dec 5, 2026 — Final score prediction: 3-2" }, match, "3-2"), false);
@@ -128,22 +129,34 @@ test("looks up web scores before Gemini and only settles with matching final evi
       assert.equal(method, "POST");
       assert.equal(options.headers["X-API-KEY"], "serper-test");
       assert.equal(options.headers["Content-Type"], "application/json");
-      assert.equal(payload.num, 5);
+      assert.equal(payload.num, 8);
       const query = payload.q;
       webSearches.push(query);
-      const [homeTeam, tail] = query.split(" vs ");
-      const awayTeam = tail.replace(" 2026-12-05 score result", "");
+      const primary = /^"([^"]+)" "([^"]+)" (?:ice hockey|tennis) score December 5, 2026$/.exec(query);
+      const queryTeams = primary ?? /^(.*?) vs (.*?) (?:ice hockey|tennis) result$/.exec(query);
+      assert.ok(queryTeams, query);
+      const [, homeTeam, awayTeam] = queryTeams;
       if (homeTeam === "No games") return Response.json({ organic: [] });
-      const detail = homeTeam === "Mike" ? "Partida em andamento" : "Final";
       const result = { title: homeTeam + " vs " + awayTeam, link: "https://league.example/results",
-        snippet: "Dec 5, 2026 — " + detail + ": 3-2" };
+        snippet: "Dec 5, 2026 — Final: 3-2" };
+      if (!primary) {
+        if (homeTeam === "Tambov") return Response.json({ organic: [result] });
+        if (homeTeam === "Mike") return Response.json({ organic: [{ ...result, snippet: "Dec 5, 2025 — Final: 3-2" }] });
+        return Response.json({ organic: [] });
+      }
+      if (homeTeam === "Mike") return Response.json({
+        organic: ["results", "calendar", "news"].map((path) => ({
+          ...result, link: "https://league.example/" + path, snippet: "Dec 5, 2026 — Partida em andamento",
+        })),
+      });
       if (homeTeam === "India") {
         return Response.json({ answerBox: { title: result.title, link: result.link, answer: result.snippet } });
       }
-      if (homeTeam === "HC Tambov") {
+      if (homeTeam === "Tambov") {
+        const preview = { ...result, snippet: "Dec 5, 2026 — Prévia do jogo" };
         return Response.json({
-          organic: [result], answerBox: { title: result.title, answer: result.snippet },
-          sportsResults: { games: [{ title: result.title, date: "2026-12-05", status: "Final", score: "3-2" }] },
+          organic: [preview], answerBox: { title: preview.title, answer: preview.snippet },
+          sportsResults: { games: [{ title: preview.title, date: "2026-12-05", status: "Scheduled" }] },
         });
       }
       return Response.json({ organic: [result] });
@@ -157,7 +170,11 @@ test("looks up web scores before Gemini and only settles with matching final evi
       const { selection, sources } = JSON.parse(payload.contents[0].parts[0].text);
       searches.push(selection);
       const { homeTeam } = selection;
-      assert.equal(sources.length, homeTeam === "HC Tambov" ? 3 : 1);
+      if (homeTeam === "Mike") {
+        assert.ok([3, 4].includes(sources.length));
+      } else {
+        assert.equal(sources.length, homeTeam === "HC Tambov" ? 4 : 1);
+      }
       if (["Charlie", "Echo"].includes(homeTeam)) {
         assert.equal(sources[0].source, "ESPN");
         assert.equal(sources[0].state, homeTeam === "Charlie" ? "live" : "final");
@@ -169,7 +186,8 @@ test("looks up web scores before Gemini and only settles with matching final evi
         if (homeTeam === "HC Tambov") {
           assert.equal(sources[1].kind, "answerBox");
           assert.equal(sources[2].kind, "sportsResults");
-          assert.equal(JSON.parse(sources[2].snippet).score, "3-2");
+          assert.equal(JSON.parse(sources[2].snippet).status, "Scheduled");
+          assert.equal(sources[3].title, "Tambov vs Buran Voronezh");
         }
       }
       if (homeTeam === "Sierra") {
@@ -178,9 +196,12 @@ test("looks up web scores before Gemini and only settles with matching final evi
         } }, { status: 429 });
       }
 
-      const status = { Charlie: "pending", India: "half_won" }[homeTeam] ?? "won";
+      const awaitingScore = homeTeam === "Mike" && sources.length === 3;
+      const status = awaitingScore ? "pending" : { Charlie: "pending", India: "half_won" }[homeTeam] ?? "won";
       const score = status === "pending" ? "" : "3-2";
-      const reason = status === "pending" ? "Ao vivo: O jogo está em andamento." : "Final: 3-2. [1] A linha foi confirmada.";
+      const sourceIndex = ["HC Tambov", "Mike"].includes(homeTeam) ? 4 : 1;
+      const reason = awaitingScore ? "Placar final ausente." : status === "pending" ?
+        "Ao vivo: O jogo está em andamento." : "Final: 3-2. [" + sourceIndex + "] A linha foi confirmada.";
       const part = { text: JSON.stringify({ status, score, reason }) };
       if (homeTeam === "Quebec") part.text = '{"status":"won",}';
       if (homeTeam === "HC Tambov") part.text = "Resultado encontrado:\n```json\n" + part.text + "\n```";
@@ -241,9 +262,15 @@ test("looks up web scores before Gemini and only settles with matching final evi
     homeTeam: "India", awayTeam: "Juliet", sport: "Tênis", date: matchDate,
     market: "Total de games", pick: "Mais de 22.75", odd: 2,
   });
-  assert.equal(searches.length, 7);
-  assert.deepEqual(webSearches.filter((query) => query.startsWith("HC Tambov")), [
-    "HC Tambov vs Buran Voronezh 2026-12-05 score result",
+  assert.equal(searches.length, 8);
+  assert.equal(searches.filter(({ homeTeam }) => homeTeam === "Mike").length, 2);
+  assert.deepEqual(webSearches.filter((query) => query.includes("Tambov")), [
+    '"Tambov" "Buran Voronezh" ice hockey score December 5, 2026',
+    "Tambov vs Buran Voronezh ice hockey result",
+  ]);
+  assert.deepEqual(webSearches.filter((query) => query.includes("Mike")), [
+    '"Mike" "November" ice hockey score December 5, 2026',
+    "Mike vs November ice hockey result",
   ]);
   assert.equal(webSearches.some((query) => query.startsWith("Echo")), false);
   assert.equal(fetchMock.mock.calls.filter(({ arguments: [input] }) => new URL(input).hostname === "site.api.espn.com").length, 1);
@@ -267,5 +294,5 @@ test("looks up web scores before Gemini and only settles with matching final evi
   const noGemini = await checkResults({ db, userId: "user-A", now });
   assert.equal(noGemini.settled, 0);
   assert.equal(noGemini.pending[0].detail, "Gemini fallback falhou: GEMINI_API_KEY ausente no servidor.");
-  assert.equal(searches.length, 7);
+  assert.equal(searches.length, 8);
 });

@@ -13,6 +13,12 @@ const espnLeagues = new Map([
   ["nfl", "football/nfl"],
 ]);
 const espnHost = "https://site.api.espn.com";
+const englishSports = new Map([
+  ["football", "soccer"], ["hockey", "ice hockey"], ["volleyball", "volleyball"],
+  ["mma", "mixed martial arts"], ["futebolamericano", "American football"], ["nfl", "American football"],
+  ["esports", "esports"],
+]);
+const searchDate = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
 const finalLabel = /(?:\b(?:final(?:izado|izada)?|finished|full[ -]?time|FT|encerrad[oa]|terminad[oa])\b|(?<!\p{L})(?:заверш[её]н[ао]?|окончен[ао]?)(?!\p{L}))/iu;
 const scorePattern = /\b(\d{1,3})\s*[-–—:]\s*(\d{1,3})\b/g;
 const dateFormatters = ["en-US", "en-GB", "pt-BR", "ru-RU"].flatMap((locale) =>
@@ -23,6 +29,7 @@ const dateFormatters = ["en-US", "en-GB", "pt-BR", "ru-RU"].flatMap((locale) =>
 const normalizeWords = (value) => String(value ?? "").normalize("NFD")
   .replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 export const normalizeParticipant = (value) => normalizeWords(value).replaceAll(" ", "");
+const cleanClubName = (name) => name.trim().replace(/^(?:(?:HC|FC|SC|AC|EC)[.\s-]+)+(?=\S)/i, "");
 
 async function request(url, signal, options) {
   const timeout = AbortSignal.timeout(6_000);
@@ -92,43 +99,48 @@ function serperSource(item, kind) {
   return { source: "Serper", kind, url, title, snippet };
 }
 
-async function serperScores(homeTeam, awayTeam, day, key, signal) {
-  const response = await request("https://google.serper.dev/search", signal, {
-    method: "POST",
-    headers: { "X-API-KEY": key, "Content-Type": "application/json" },
-    body: JSON.stringify({ q: homeTeam + " vs " + awayTeam + " " + day + " score result", num: 5 }),
-  });
-  const data = await response.json();
-  const organic = Array.isArray(data?.organic) ? data.organic.slice(0, 5) : [];
-  const sports = data?.sportsResults?.games ?? data?.sportsResults?.matches ?? data?.sportsResults;
-  const events = Array.isArray(sports) ? sports.slice(0, 5) : [sports];
-  return [
-    ...organic.map((item) => serperSource(item, "organic")),
-    serperSource(data?.answerBox, "answerBox"),
-    ...events.map((item) => serperSource(item, "sportsResults")),
-  ].filter(Boolean);
-}
-
 function webSearchError(detail) {
   return Object.assign(new Error(detail), { resultReason: "erro_busca_placar", resultDetail: detail });
 }
 
+export async function searchSerperScores(homeTeam, awayTeam, sport, date, signal, broad = false) {
+  const key = process.env.SERPER_API_KEY?.trim();
+  if (!key) throw webSearchError("SERPER_API_KEY ausente nas variáveis de ambiente");
+  const sportCode = providerFor(sport)?.code;
+  const sportEnglish = englishSports.get(sportCode ?? normalize(sport)) ?? sportCode ?? sport;
+  const [home, away] = [homeTeam, awayTeam].map((name) => cleanClubName(name).replaceAll('"', ""));
+  const q = broad ? home + " vs " + away + " " + sportEnglish + " result" :
+    '"' + home + '" "' + away + '" ' + sportEnglish + " score " + searchDate.format(new Date(date));
+
+  try {
+    const response = await request("https://google.serper.dev/search", signal, {
+      method: "POST",
+      headers: { "X-API-KEY": key, "Content-Type": "application/json" },
+      body: JSON.stringify({ q, num: 8 }),
+    });
+    const data = await response.json();
+    const organic = Array.isArray(data?.organic) ? data.organic.slice(0, 8) : [];
+    const sports = data?.sportsResults?.games ?? data?.sportsResults?.matches ?? data?.sportsResults;
+    const events = Array.isArray(sports) ? sports.slice(0, 5) : [sports];
+    return [
+      ...organic.map((item) => serperSource(item, "organic")),
+      serperSource(data?.answerBox, "answerBox"),
+      ...events.map((item) => serperSource(item, "sportsResults")),
+    ].filter(Boolean);
+  } catch (error) {
+    throw webSearchError("Busca de placar indisponível. Serper: " + error.message.replaceAll(key, "[chave omitida]"));
+  }
+}
+
 export async function searchMatchScoreWeb(homeTeam, awayTeam, sport, date, signal, scoreboards = new Map()) {
   const league = espnLeagues.get(providerFor(sport)?.code ?? normalize(sport));
-  const day = new Date(date).toISOString().slice(0, 10);
   let espn;
   if (league) {
     espn = await espnScore(homeTeam, awayTeam, league, date, signal, scoreboards).catch(() => null);
     if ((espn?.state === "final" && espn.score) || espn?.state === "live") return [espn];
   }
-  const key = process.env.SERPER_API_KEY?.trim();
-  if (!key) throw webSearchError("SERPER_API_KEY ausente nas variáveis de ambiente");
-  try {
-    const results = await serperScores(homeTeam, awayTeam, day, key, signal);
-    return espn ? [espn, ...results] : results;
-  } catch (error) {
-    throw webSearchError("Busca de placar indisponível. Serper: " + error.message.replaceAll(key, "[chave omitida]"));
-  }
+  const results = await searchSerperScores(homeTeam, awayTeam, sport, date, signal);
+  return espn ? [espn, ...results] : results;
 }
 
 export function confirmsWebScore(source, { homeTeam, awayTeam, date }, score) {
@@ -137,7 +149,7 @@ export function confirmsWebScore(source, { homeTeam, awayTeam, date }, score) {
   const text = source.title + " " + source.snippet;
   const words = normalizeParticipant(text);
   const teamText = " " + normalizeWords(text) + " ";
-  const teams = [homeTeam, awayTeam].map(normalizeWords);
+  const teams = [homeTeam, awayTeam].map((name) => normalizeWords(cleanClubName(name)));
   const day = new Date(date);
   const iso = day.toISOString().slice(0, 10);
   const [year, month, dayOfMonth] = iso.split("-");
