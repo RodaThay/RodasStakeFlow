@@ -76,6 +76,7 @@ test("settles provider and grounded results while protecting live games and conc
   const cache = new Map();
   const searches = [];
   let modelCalls = 0;
+  let fixturesFail = false;
 
   function game(id, names, status) {
     return {
@@ -91,6 +92,15 @@ test("settles provider and grounded results while protecting live games and conc
     if (url.hostname === "v1.hockey.api-sports.io") {
       const day = url.searchParams.get("date");
       fixtureDays.push(day);
+      if (fixturesFail) {
+        if (day === "2026-12-05") {
+          return Response.json({ response: [], errors: { plan: "Data fora da cobertura do plano" } });
+        }
+        if (day === "2026-12-04") {
+          return Response.json({ response: [game(4, ["HC Tambov", "Buran Voronezh"], "FT")], error: "Unauthorized" });
+        }
+        return new Response(null, { status: 503 });
+      }
       const rows = day === "2026-12-06" ? [
         game(1, ["Alpha", "Bravo"], "AOT"),
         game(2, ["Charlie", "Delta"], "P3"),
@@ -103,10 +113,18 @@ test("settles provider and grounded results while protecting live games and conc
         assert.match(url.pathname, /gemini-2\.5-flash:generateContent$/);
         assert.equal(options.headers["x-goog-api-key"], "gemini-test");
         assert.deepEqual(payload.tools, [{ googleSearch: {} }]);
+        assert.equal(payload.generationConfig?.responseMimeType, undefined);
+        assert.equal(payload.generationConfig?.responseSchema, undefined);
         const selection = JSON.parse(payload.contents[0].parts[0].text);
         searches.push(selection);
         const [first] = selection.names;
-        const status = { India: "half_won", Kilo: "pending", Mike: "won", Oscar: "won", Quebec: "won" }[first];
+        if (first === "Sierra") {
+          return Response.json({ error: { status: "RESOURCE_EXHAUSTED", message: "Quota exceeded for key gemini-test." } }, { status: 429 });
+        }
+        const status = {
+          India: "half_won", Kilo: "pending", Mike: "won", Oscar: "won", Quebec: "won",
+          "HC Tambov": "won",
+        }[first];
         assert.ok(status, first);
         const score = status === "pending" ? "" : "3-2";
         const reason = {
@@ -114,7 +132,11 @@ test("settles provider and grounded results while protecting live games and conc
           Oscar: "Parcial: 3-2. O jogo ainda está em andamento.",
         }[first] ?? "Final: 3-2. A linha foi confirmada.";
         const candidate = { finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ status, score, reason }) }] } };
-        if (first === "Quebec") candidate.content.parts[0].text += " texto extra";
+        if (first === "Quebec") candidate.content.parts[0].text = '{"status":"won",}';
+        if (first === "HC Tambov") {
+          const part = candidate.content.parts[0];
+          part.text = "Resultado encontrado:\n```json\n" + part.text + "\n```";
+        }
         if (first !== "Mike") {
           candidate.groundingMetadata = {
             groundingChunks: [{ web: { uri: "https://league.example/results" } }],
@@ -186,7 +208,9 @@ test("settles provider and grounded results while protecting live games and conc
   assert.equal(fallback.settled, 1);
   assert.equal(fallback.halfWon, 1);
   assert.deepEqual(updates.at(-1), { id: "mixed", status: "meia_ganha", payout_override: 75 });
-  assert.deepEqual(fallback.pending.map(({ reason }) => reason), Array(4).fill("resultado_final_nao_confirmado"));
+  assert.deepEqual(fallback.pending.map(({ reason }) => reason),
+    [...Array(3).fill("resultado_final_nao_confirmado"), "erro_gemini"]);
+  assert.match(fallback.pending.at(-1).detail, /JSON retornado é inválido/);
   assert.equal(searches.length, 5);
   assert.deepEqual(searches.find(({ sport }) => sport === "Tênis"), {
     sport: "Tênis", names: ["India", "Juliet"], time: matchDate, market: "Total de games", pick: "Mais de 22.75",
@@ -200,9 +224,33 @@ test("settles provider and grounded results while protecting live games and conc
   assert.equal(searches.length, 6);
   assert.equal(fixtureDays.length, 3);
 
+  process.env.API_SPORTS_KEY = "sports-test";
+  fixturesFail = true;
+  for (const key of cache.keys()) {
+    if (key.startsWith("games:")) cache.delete(key);
+  }
+  bets.splice(0, bets.length,
+    ticket("plan", "Hóquei", "HC Tambov x Buran Voronezh"),
+    ticket("quota", "Hóquei", "Sierra x Tango"),
+    ticket("in-progress", "Hóquei", "Kilo x Lima"));
+  const outsidePlan = await checkResults({ db, userId: "user-A", now });
+  assert.equal(outsidePlan.settled, 1);
+  assert.equal(outsidePlan.errors, 1);
+  assert.deepEqual(updates.at(-1), { id: "plan", status: "ganha", payout_override: null });
+  assert.deepEqual(searches.find(({ names }) => names[0] === "HC Tambov"), {
+    sport: "Hóquei", names: ["HC Tambov", "Buran Voronezh"], time: matchDate,
+    market: "Vencedor", pick: "Mandante",
+  });
+  assert.equal(outsidePlan.pending.find(({ id }) => id === "in-progress").reason, "resultado_final_nao_confirmado");
+  const quota = outsidePlan.pending.find(({ id }) => id === "quota");
+  assert.equal(quota.reason, "erro_gemini");
+  assert.equal(quota.detail, "Gemini Search: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
+  assert.equal(searches.length, 9);
+
   delete process.env.GEMINI_API_KEY;
   const noGemini = await checkResults({ db, userId: "user-A", now });
   assert.equal(noGemini.settled, 0);
-  assert.equal(noGemini.pending[0].reason, "credencial_placar_ausente");
-  assert.equal(searches.length, 6);
+  assert.equal(noGemini.pending[0].reason, "credencial_gemini_ausente");
+  assert.match(noGemini.pending[0].detail, /GEMINI_API_KEY ausente/);
+  assert.equal(searches.length, 9);
 });

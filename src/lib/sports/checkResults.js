@@ -104,18 +104,21 @@ export async function checkResults({
   const summary = emptySummary(tickets);
   const today = now.toISOString().slice(0, 10);
 
-  async function inspectWithSearch(selection, providerReason) {
+  async function resolveWithGeminiSearch(selection) {
     const { sport, names, time, market, pick, odds, provider } = selection;
     if (Date.parse(time) > now.valueOf()) return { reason: "agendada" };
-    if (!process.env.GEMINI_API_KEY || !normalize(sport)) return { reason: providerReason };
+    if (!process.env.GEMINI_API_KEY?.trim()) {
+      return { reason: "credencial_gemini_ausente", detail: "Gemini Search: GEMINI_API_KEY ausente no servidor." };
+    }
 
     const input = { sport, names, time, market, pick };
     const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     const seconds = (value) => value && value.status !== "pending" ? 3600 : 285;
-    const search = await cache("gemini-search:v1:" + hash, seconds, () => findGroundedResult(input, signal), signal);
+    const search = await cache("gemini-search:v2:" + hash, seconds, () => findGroundedResult(input, signal), signal);
 
     if (signal.aborted) return { reason: "limite_execucao" };
-    if (search.error) return { reason: search.error === "consulta_em_andamento" ? search.error : "erro_gemini" };
+    if (search.error === "consulta_em_andamento") return { reason: search.error };
+    if (search.error) return { reason: "erro_gemini", detail: search.detail };
     if (!search.value || search.value.status === "pending") return { reason: "resultado_final_nao_confirmado" };
 
     const id = "search:" + JSON.stringify([new Date(time).toISOString().slice(0, 10), ...names.map(normalize).sort()]);
@@ -127,12 +130,11 @@ export async function checkResults({
   }
 
   async function inspect(selection) {
-    const { provider, time } = selection;
+    const { provider, sport, time } = selection;
     if (selection.names.length !== 2 || !selection.names.every(normalize) ||
-        !Number.isFinite(Date.parse(time)) || !selection.market || !selection.pick) return { reason: "dados_incompletos" };
+        !normalize(sport) || !Number.isFinite(Date.parse(time)) || !selection.market || !selection.pick) return { reason: "dados_incompletos" };
     if (Date.parse(time) > now.valueOf() + 86_400_000) return { reason: "agendada" };
-    if (!provider) return inspectWithSearch(selection, "esporte_sem_cobertura");
-    if (!hasProviderKey(provider)) return inspectWithSearch(selection, "credencial_placar_ausente");
+    if (!provider || !hasProviderKey(provider)) return resolveWithGeminiSearch(selection);
     const day = new Date(time).toISOString().slice(0, 10);
     const days = [day, shiftDay(day, -1), shiftDay(day, 1)];
     const feeds = await Promise.all(days.map((date) => {
@@ -148,11 +150,7 @@ export async function checkResults({
 
     if (signal.aborted) return { reason: "limite_execucao" };
     const match = findMatch(selection, feeds.flatMap((feed) => feed.value ?? []));
-    if (!match) {
-      const reason = feeds.some((feed) => feed.error === "data_fora_do_plano") ? "data_fora_do_plano" :
-        feeds.some((feed) => feed.error) ? "erro_placar" : "partida_nao_identificada";
-      return inspectWithSearch(selection, reason);
-    }
+    if (!match || match.state === "unknown") return resolveWithGeminiSearch(selection);
     if (match.state === "void") return { sport: provider.code, market: selection.market, pick: selection.pick, odds: selection.odds, result: match };
     if (match.state !== "finished") {
       return { reason: { live: "ao_vivo", scheduled: "agendada", interrupted: "interrompida" }[match.state] ?? "status_desconhecido" };
@@ -161,9 +159,11 @@ export async function checkResults({
     let result = match;
     if (provider.code === "mma") {
       const details = await cache("mma-result:v1:" + match.id, 900, () => fetchFightResult(match.id, signal), signal);
+      if (signal.aborted) return { reason: "limite_execucao" };
+      if (details.error) return resolveWithGeminiSearch(selection);
       result = { ...match, data: { ...match.data, details: details.value } };
     }
-    if (!resultPresent(result, provider.code)) return { reason: "placar_incompleto" };
+    if (!resultPresent(result, provider.code)) return resolveWithGeminiSearch(selection);
 
     return { sport: provider.code, market: selection.market, pick: selection.pick, odds: selection.odds, result };
   }
@@ -176,14 +176,17 @@ export async function checkResults({
       (Date.parse(b.selection.time) || 0) - (Date.parse(a.selection.time) || 0));
     const legs = [];
     let waiting;
+    let failure;
     for (const { selection, index } of ordered) {
       if (signal.aborted) return { reason: "limite_execucao" };
       const leg = await inspect(selection);
-      if (leg.reason) waiting ??= leg;
-      else legs[index] = leg;
+      if (leg.reason) {
+        waiting ??= leg;
+        if (leg.detail) failure ??= leg;
+      } else legs[index] = leg;
     }
     const ready = legs.filter(Boolean);
-    if (!ready.length) return waiting;
+    if (!ready.length) return failure ?? waiting;
 
     const content = ready.filter((leg) => !leg.groundedStatus).map(({ odds, ...leg }) => leg);
     let verdict = {};
@@ -200,7 +203,7 @@ export async function checkResults({
     if (!outcome) {
       const reason = verdict.error === "credencial_gemini_ausente" ? verdict.error :
         verdict.error ? "erro_gemini" : "liquidacao_indeterminada";
-      return waiting ?? { reason };
+      return failure ?? waiting ?? { reason };
     }
     if (dryRun) return outcome;
 
@@ -234,6 +237,7 @@ export async function checkResults({
       if (report.status === "anulada") summary.void++;
     } else {
       const pending = { id: ticket.id, title: ticket.match_title, sport: ticket.sport, reason: report.reason };
+      if (report.detail) pending.detail = report.detail;
       summary.pending.push(pending);
       if (report.reason === "ao_vivo") summary.live.push(pending);
       if (report.reason.startsWith("erro_") || report.reason.startsWith("credencial_")) summary.errors++;

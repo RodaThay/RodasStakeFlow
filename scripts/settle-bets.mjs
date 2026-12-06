@@ -6,12 +6,17 @@ async function run() {
   const db = settlementClient();
   const summary = await checkResults({ db, dryRun, timeoutMs: 230_000 });
   const reasons = {};
-  for (const { reason } of summary.pending) reasons[reason] = (reasons[reason] ?? 0) + 1;
+  const geminiErrors = new Set();
+  for (const { reason, detail } of summary.pending) {
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
+    if (detail) geminiErrors.add(detail);
+  }
   console.log(JSON.stringify({
     dryRun, checked: summary.checked, total: summary.total, settled: summary.settled,
     green: summary.green, red: summary.red, halfWon: summary.halfWon, halfLost: summary.halfLost,
     void: summary.void, cashout: summary.cashout,
     live: summary.live.length, pending: summary.pending.length, errors: summary.errors, reasons,
+    ...(geminiErrors.size && { geminiErrors: [...geminiErrors] }),
   }, null, 2));
   if (!dryRun) {
     const cutoff = new Date(Date.now() - 7 * 86_400_000).toISOString();

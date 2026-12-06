@@ -80,7 +80,7 @@ async function requestResults(url, key, signal, tennis = false) {
   if (!response.ok) throw new Error("Falha no provedor de placares.");
   const data = await response.json();
   if (tennis ? Number(data.success) !== 1 || !Array.isArray(data.result) :
-    Object.keys(data.errors ?? {}).length > 0 || !Array.isArray(data.response)) {
+    data.error || Object.keys(data.errors ?? {}).length > 0 || !Array.isArray(data.response)) {
     const reason = !tennis && data.errors?.plan ? "data_fora_do_plano" : "erro_placar";
     throw Object.assign(new Error("Placar indisponível no provedor."), { resultReason: reason });
   }

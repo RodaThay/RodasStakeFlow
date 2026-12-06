@@ -17,6 +17,7 @@ export function createResultCache(db) {
       payload = { value: await lookup() };
     } catch (error) {
       payload = { error: error.resultReason ?? "erro_provedor" };
+      if (error.resultDetail) payload.detail = error.resultDetail;
     }
     const successSeconds = typeof seconds === "function" && !payload.error ? seconds(payload.value) : seconds;
     const duration = payload.error === "data_fora_do_plano" ? 3600 : payload.error ? 300 : successSeconds;

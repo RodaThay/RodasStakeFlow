@@ -59,11 +59,9 @@ function TicketCard({ bet, house, bankroll, onEdit, onDelete, onChange, selectab
 
 const resultReasons = {
   ao_vivo: "Ao vivo", agendada: "Agendada", interrompida: "Interrompida ou adiada",
-  esporte_sem_cobertura: "Esporte sem cobertura", credencial_placar_ausente: "Chave do provedor ausente",
   credencial_gemini_ausente: "Chave do Gemini ausente", dados_incompletos: "Dados do bilhete incompletos",
-  partida_nao_identificada: "Partida não identificada com segurança", erro_placar: "Placar indisponível",
-  data_fora_do_plano: "Data fora da cobertura do plano", status_desconhecido: "Status do jogo desconhecido",
-  placar_incompleto: "Placar incompleto", erro_gemini: "Gemini indisponível",
+  status_desconhecido: "Status do jogo desconhecido", erro_gemini: "Gemini indisponível",
+  consulta_em_andamento: "Consulta em andamento",
   resultado_final_nao_confirmado: "Resultado final sem confirmação",
   liquidacao_indeterminada: "Mercado exige revisão manual", limite_execucao: "Aguardando próxima verificação",
   registro_alterado: "Bilhete atualizado em outra sessão", erro_ao_gravar: "Falha ao salvar a baixa",
@@ -81,7 +79,7 @@ function SettlementNotice({ report }) {
     {remaining.length > 0 && <details className="settlement-details arrow-details">
       <summary><ChevronDown size={15} className="chevron-motion" aria-hidden="true" />{remaining.length} bilhetes aguardando</summary>
       <ul>{remaining.map((bet) => <li key={bet.id}>
-        <strong>{bet.title}</strong> · {resultReasons[bet.reason] ?? "Aguardando verificação"}
+        <strong>{bet.title}</strong> · {bet.detail ?? resultReasons[bet.reason] ?? "Aguardando verificação"}
       </li>)}</ul>
     </details>}
   </section>;

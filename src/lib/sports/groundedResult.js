@@ -18,32 +18,59 @@ const instructions = [
   "Para qualquer status diferente de pending, comece reason com 'Final: <placar>.' ou 'Finished: <placar>.' usando o mesmo placar de score. Vincule esse trecho à fonte oficial com uma citação do Google Search nos metadados. Depois do ponto, explique brevemente em português como o resultado afeta o palpite. Para pending, explique o que falta confirmar.",
 ].join(" ");
 
-export async function findGroundedResult(selection, signal) {
-  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", {
-    method: "POST", cache: "no-store", redirect: "error",
-    headers: { "content-type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(24_000)]),
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: instructions }] },
-      contents: [{ parts: [{ text: JSON.stringify(selection) }] }],
-      tools: [{ googleSearch: {} }],
-    }),
-  });
-  if (!response.ok) throw new Error("Busca de placar pelo Gemini indisponível.");
+function searchError(message, key) {
+  const detail = ("Gemini Search: " + message.replaceAll(key, "[chave omitida]"))
+    .replace(/\s+/g, " ").trim().slice(0, 400);
+  return Object.assign(new Error(detail), { resultReason: "erro_gemini", resultDetail: detail });
+}
 
-  const { candidates } = await response.json();
-  const candidate = candidates?.[0];
-  if (candidate?.finishReason !== "STOP") return null;
+export async function findGroundedResult(selection, signal) {
+  const key = process.env.GEMINI_API_KEY.trim();
+  let response;
+  try {
+    response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", {
+      method: "POST", cache: "no-store", redirect: "error",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(24_000)]),
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: instructions }] },
+        contents: [{ parts: [{ text: JSON.stringify(selection) }] }],
+        tools: [{ googleSearch: {} }],
+      }),
+    });
+  } catch (error) {
+    const cause = error.cause?.code ?? error.message;
+    throw searchError("Falha na requisição. " + cause, key);
+  }
+
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const { status, message } = body?.error ?? {};
+    const http = ["HTTP " + response.status, status].filter(Boolean).join(" ");
+    throw searchError([http, typeof message === "string" && message].filter(Boolean).join(". "), key);
+  }
+  if (!body) throw searchError("A API retornou uma resposta ilegível.", key);
+
+  const candidate = body.candidates?.[0];
+  if (candidate?.finishReason !== "STOP") {
+    const reason = candidate?.finishReason ?? body.promptFeedback?.blockReason ?? "sem resposta";
+    throw searchError("Geração interrompida (" + reason + ").", key);
+  }
 
   const text = candidate.content?.parts?.filter((part) => !part.thought).map((part) => part.text ?? "").join("");
+  const start = text?.indexOf("{") ?? -1;
+  const end = text?.lastIndexOf("}") ?? -1;
+  if (start < 0 || end < start) throw searchError("A resposta não contém um objeto JSON.", key);
   let verdict;
   try {
-    verdict = JSON.parse(text);
+    verdict = JSON.parse(text.slice(start, end + 1));
   } catch {
-    return null;
+    throw searchError("O objeto JSON retornado é inválido.", key);
   }
   if (!verdict || Object.keys(verdict).length !== 3 || !groundedStatuses.has(verdict.status) ||
-      typeof verdict.score !== "string" || typeof verdict.reason !== "string" || !verdict.reason.trim()) return null;
+      typeof verdict.score !== "string" || typeof verdict.reason !== "string" || !verdict.reason.trim()) {
+    throw searchError("A resposta não contém status, placar e motivo válidos.", key);
+  }
   if (verdict.status === "pending") return verdict;
 
   const confirmation = /^(?:Final|Finished): (\d+-\d+)\./.exec(verdict.reason);
