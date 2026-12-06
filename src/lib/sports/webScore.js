@@ -22,6 +22,17 @@ const sofascoreHeaders = {
   Referer: "https://www.sofascore.com/",
   Origin: "https://www.sofascore.com",
 };
+const mobileRoutes = new Map([
+  ["football", "/"], ["hockey", "/hockey/"], ["basketball", "/basketball/"],
+  ["tennis", "/tennis/"], ["volleyball", "/volleyball/"], ["handball", "/handball/"],
+  ["baseball", "/baseball/"], ["rugby", "/rugby-union/"], ["futebolamericano", "/american-football/"],
+  ["nfl", "/american-football/"], ["esports", "/esports/"],
+]);
+const mobileHeaders = {
+  "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+  Accept: "text/html",
+  "Accept-Language": "en-US,en;q=0.9",
+};
 const englishSports = new Map([
   ["football", "soccer"], ["hockey", "ice hockey"], ["volleyball", "volleyball"],
   ["mma", "mixed martial arts"], ["futebolamericano", "American football"], ["nfl", "American football"],
@@ -46,7 +57,10 @@ async function request(url, signal, options) {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     cache: "no-store", redirect: "error", ...options,
   });
-  if (!response.ok) throw new Error("HTTP " + response.status);
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error("HTTP " + response.status);
+  }
   return response;
 }
 
@@ -57,34 +71,42 @@ function sofascoreTeamMatches(team, name) {
 
 async function sofascoreScore(homeTeam, awayTeam, slug, date, signal, scoreboards) {
   const day = /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0] ?? new Date(date).toISOString().slice(0, 10);
-  const eventsByDay = await Promise.all([day, shiftDay(day, 1)].map(async (eventDay) => {
+  const schedules = await Promise.all([day, shiftDay(day, 1)].map(async (eventDay) => {
     const url = "https://api.sofascore.com/api/v1/sport/" + slug + "/scheduled-events/" + eventDay;
     if (!scoreboards.has(url)) {
-      scoreboards.set(url, request(url, signal, { headers: sofascoreHeaders })
-        .then((response) => response.json()).catch(() => null));
+      scoreboards.set(url, request(url, signal, { headers: sofascoreHeaders }).then(async (response) => {
+        const data = await response.json();
+        if (!Array.isArray(data?.events)) throw new Error("resposta sem lista de eventos");
+        return { events: data.events };
+      }).catch((error) => {
+        const cause = error.cause?.code;
+        const diagnostic = "Sofascore " + error.message + (cause ? " (" + cause + ")" : "") + " [" + slug + ", " + eventDay + "]";
+        console.warn(diagnostic);
+        return { events: [], diagnostic };
+      }));
     }
-    const data = await scoreboards.get(url);
-    const events = Array.isArray(data?.events) ? data.events : [];
-    return events.map((event) => ({ event, url, eventDay }));
+    const { events, diagnostic } = await scoreboards.get(url);
+    return { matches: events.map((event) => ({ event, url, eventDay })), diagnostic };
   }));
+  const diagnostics = schedules.map(({ diagnostic }) => diagnostic).filter(Boolean);
 
   const home = normalizeParticipant(cleanClubName(homeTeam));
   const away = normalizeParticipant(cleanClubName(awayTeam));
   const matches = new Map();
-  for (const [index, { event, url, eventDay }] of eventsByDay.flat().entries()) {
+  for (const [index, { event, url, eventDay }] of schedules.flatMap(({ matches }) => matches).entries()) {
     const direct = sofascoreTeamMatches(event?.homeTeam, home) && sofascoreTeamMatches(event?.awayTeam, away);
     const reverse = sofascoreTeamMatches(event?.homeTeam, away) && sofascoreTeamMatches(event?.awayTeam, home);
     if (direct === reverse) continue;
     matches.set(event.id ?? "row:" + index, { event, url, eventDay, reverse });
   }
-  if (matches.size !== 1) return null;
+  if (matches.size !== 1) return { diagnostics };
 
   const { event, url, eventDay, reverse } = matches.values().next().value;
   const status = event.status?.type;
   if (status && status !== "finished") {
-    return { source: "Sofascore", state: status, status: event.status.description };
+    return { match: { source: "Sofascore", state: status, status: event.status.description }, diagnostics };
   }
-  if (status !== "finished") return null;
+  if (status !== "finished") return { diagnostics };
 
   const participants = [
     { name: event.homeTeam.name ?? event.homeTeam.shortName, side: "home", scores: event.homeScore, winner: event.winnerCode === 1 },
@@ -92,14 +114,66 @@ async function sofascoreScore(homeTeam, awayTeam, slug, date, signal, scoreboard
   ];
   if (reverse) participants.reverse();
   const scores = participants.map(({ scores }) => scores?.current);
-  if (!scores.every((score) => /^\d+$/.test(score ?? ""))) return null;
+  if (!scores.every((score) => /^\d+$/.test(score ?? ""))) return { diagnostics };
 
   const start = new Date(event.startTimestamp * 1000);
-  return {
+  const match = {
     source: "Sofascore", url, date: Number.isFinite(start.valueOf()) && event.startTimestamp ? start.toISOString() : eventDay,
     state: "final", score: scores.join("-"), participants,
     title: homeTeam + " " + scores[0] + " - " + scores[1] + " " + awayTeam + " (FINAL)",
   };
+  return { match, diagnostics };
+}
+
+const htmlEntities = { amp: "&", nbsp: " ", quot: '"', apos: "'", ndash: "–", mdash: "—", raquo: "»" };
+
+function mobileText(html) {
+  return html.replace(/<\/span\s*>/gi, " ").replace(/<[^>]*>/g, "").replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (entity, name) => {
+    if (name.startsWith("#")) {
+      const code = name[1]?.toLowerCase() === "x" ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+      return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+    }
+    return Object.hasOwn(htmlEntities, name.toLowerCase()) ? htmlEntities[name.toLowerCase()] : entity;
+  }).replace(/\s+/g, " ").trim();
+}
+
+async function flashscoreMobile(homeTeam, awayTeam, route, date, now, signal, scoreboards) {
+  const day = new Date(date).toISOString().slice(0, 10);
+  const today = now.toISOString().slice(0, 10);
+  const offset = day === today ? 0 : day === shiftDay(today, -1) ? -1 : null;
+  if (offset === null) return null;
+
+  const url = "https://www.flashscore.mobi" + route + "?d=" + offset + "&s=3";
+  if (!scoreboards.has(url)) {
+    scoreboards.set(url, request(url, signal, { headers: mobileHeaders }).then((response) => response.text()).catch(() => null));
+  }
+  const html = await scoreboards.get(url);
+  if (!html) return null;
+  const heading = /<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/gi;
+  const dayLabel = offset === 0 ? "Today" : "Yesterday";
+  if (![...html.matchAll(heading)].some(([, label]) => normalizeWords(mobileText(label)).endsWith(dayLabel.toLowerCase() + " finished"))) return null;
+
+  const teams = [homeTeam, awayTeam].map((name) => normalizeParticipant(cleanClubName(name)));
+  const matches = new Map();
+  const content = html.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
+  for (const row of content.split(/<br\b[^>]*>|<\/(?:h[1-6]|div|li|tr)>/gi)) {
+    const link = /<a\b[^>]*\bhref=["'](\/match\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i.exec(row);
+    if (!link) continue;
+    const line = mobileText(row.slice(0, link.index));
+    if (nonFinalLabel.test(mobileText(row))) continue;
+    const names = line.replace(/^\d{1,2}:\d{2}\s*/, "").split(/\s+[-–—]\s+/).map((name) => normalizeParticipant(cleanClubName(name)));
+    if (names.length !== 2) continue;
+    const direct = teams.every((team, index) => team === names[index]);
+    const reverse = teams.every((team, index) => team === names[1 - index]);
+    const score = /^(\d+)[-:](\d+)(?:\s*(ot|pen|aet))?$/i.exec(mobileText(link[2]).replace(/\s*([-:])\s*/g, "$1"));
+    if (direct === reverse || !score) continue;
+    matches.set(link[1], {
+      source: "Flashscore Mobile", url, date: day, state: "final",
+      score: reverse ? score[2] + "-" + score[1] : score[1] + "-" + score[2],
+      snippet: mobileText(row), completion: score[3],
+    });
+  }
+  return matches.size === 1 ? matches.values().next().value : null;
 }
 
 function espnCompetitor(competitor, name) {
@@ -202,22 +276,24 @@ export async function searchSerperScores(homeTeam, awayTeam, sport, signal, broa
   }
 }
 
-export async function searchMatchScoreWeb(homeTeam, awayTeam, sport, date, signal, scoreboards = new Map()) {
+export async function searchMatchScoreWeb(homeTeam, awayTeam, sport, date, signal, scoreboards = new Map(), now = new Date()) {
   const sportCode = providerFor(sport)?.code ?? normalize(sport);
   const slug = sofascoreSlugs.get(sportCode);
+  let diagnostics = [];
   if (slug) {
-    const match = await sofascoreScore(homeTeam, awayTeam, slug, date, signal, scoreboards);
-    if (match) return [match];
-    return searchSerperScores(homeTeam, awayTeam, sport, signal);
+    const result = await sofascoreScore(homeTeam, awayTeam, slug, date, signal, scoreboards);
+    diagnostics = result.diagnostics;
+    if (result.match) return { sources: [result.match], diagnostics };
   }
-  const league = espnLeagues.get(sportCode);
+  const league = !slug && espnLeagues.get(sportCode);
   let espn;
   if (league) {
     espn = await espnScore(homeTeam, awayTeam, league, date, signal, scoreboards).catch(() => null);
-    if ((espn?.state === "final" && espn.score) || espn?.state === "live") return [espn];
+    if ((espn?.state === "final" && espn.score) || espn?.state === "live") return { sources: [espn], diagnostics };
   }
-  const results = await searchSerperScores(homeTeam, awayTeam, sport, signal);
-  return espn ? [espn, ...results] : results;
+  const route = mobileRoutes.get(slug === "esports" ? slug : sportCode);
+  const mobile = route && await flashscoreMobile(homeTeam, awayTeam, route, date, now, signal, scoreboards);
+  return { sources: [mobile, espn].filter(Boolean), diagnostics };
 }
 
 function isScoreSite(url) {
@@ -265,7 +341,7 @@ function mentionsDate(text, dates) {
 }
 
 function verifiedScores(source, match, now) {
-  if (["Sofascore", "ESPN"].includes(source?.source)) return source.state === "final" && source.score ? [source.score] : [];
+  if (["Sofascore", "Flashscore Mobile", "ESPN"].includes(source?.source)) return source.state === "final" && source.score ? [source.score] : [];
   if (source?.source !== "Serper") return [];
   const teams = namesFor(match);
   const day = new Date(match.date);

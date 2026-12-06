@@ -104,8 +104,9 @@ test("maps ticket sports to Sofascore schedule slugs and deduplicates events", a
   }] }));
   for (const [sport, slug] of cases) {
     const from = fetchMock.mock.calls.length;
-    const [result] = await searchMatchScoreWeb("Tambov", "Buran Voronezh", sport, date);
-    assert.equal(result.score, "0-4");
+    const { sources, diagnostics } = await searchMatchScoreWeb("Tambov", "Buran Voronezh", sport, date);
+    assert.equal(sources[0].score, "0-4");
+    assert.deepEqual(diagnostics, []);
     assert.deepEqual(fetchMock.mock.calls.slice(from).map(({ arguments: [url] }) => url), [
       "https://api.sofascore.com/api/v1/sport/" + slug + "/scheduled-events/2026-12-05",
       "https://api.sofascore.com/api/v1/sport/" + slug + "/scheduled-events/2026-12-06",
@@ -116,6 +117,7 @@ test("maps ticket sports to Sofascore schedule slugs and deduplicates events", a
 test("looks up web scores before Gemini and only settles with matching final evidence", async (t) => {
   const geminiLogs = t.mock.method(console, "log", () => {});
   const geminiErrorLogs = t.mock.method(console, "error", () => {});
+  const sourceWarnings = t.mock.method(console, "warn", () => {});
   const previousEnv = {
     SERPER_API_KEY: process.env.SERPER_API_KEY,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
@@ -144,6 +146,8 @@ test("looks up web scores before Gemini and only settles with matching final evi
     ticket("private", "Alpha x Bravo", "user-B"),
     { ...ticket("future", "Alpha x Bravo"), match_date: "2026-12-07T00:00:00Z" },
     ticket("unconfirmed", "Mike x November"),
+    ticket("mobile", "Vítkovice x Plzen"),
+    { ...ticket("unconfirmed-tennis", "No tennis x No results"), sport: "Tênis" },
     {
       ...ticket("mixed", "Múltipla"), bet_type: "multipla", potential_return: 100,
       selections: [
@@ -187,6 +191,19 @@ test("looks up web scores before Gemini and only settles with matching final evi
           status: { type: "finished" }, homeScore: { current: 3 }, awayScore: { current: 2 } },
       ] });
     }
+    if (url.hostname === "www.flashscore.mobi") {
+      assert.equal(method, "GET");
+      assert.match(options.headers["User-Agent"], /Android.*Mobile/);
+      assert.equal(url.searchParams.get("d"), "0");
+      assert.equal(url.searchParams.get("s"), "3");
+      if (url.pathname === "/tennis/") return new Response("<h2>Tennis &raquo; Today &raquo; Finished</h2>");
+      assert.equal(url.pathname, "/hockey/");
+      return new Response(`<h2>Hockey &raquo; Today &raquo; Finished</h2><div id="score-data">
+        <h4>CZECH REPUBLIC: Extraliga</h4>
+        <span>10:00</span> V&#237;tkovice - Plzen <a href="/match/123/" class="fin">2-4ot</a><br />
+        <span>2nd Period</span> Mike - November <a href="/match/234/" class="live">1-0</a><br />
+        </div>`);
+    }
     if (url.hostname === "google.serper.dev") {
       assert.equal(url.pathname, "/search");
       assert.equal(method, "POST");
@@ -199,7 +216,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
       const queryTeams = primary ?? /^(.*?) vs (.*?) (?:ice hockey|tennis) result$/.exec(query);
       assert.ok(queryTeams, query);
       const [, homeTeam, awayTeam] = queryTeams;
-      if (homeTeam === "No games") return Response.json({ organic: [] });
+      if (["No games", "No tennis"].includes(homeTeam)) return Response.json({ organic: [] });
       const result = { title: homeTeam + " vs " + awayTeam, link: "https://league.example/results",
         snippet: "Dec 6, 2026 — Final: 3-2" };
       if (!primary) {
@@ -241,6 +258,11 @@ test("looks up web scores before Gemini and only settles with matching final evi
           assert.equal(sources[0].title, "HC Tambov 3 - 2 Buran Voronezh (FINAL)");
           assert.equal(sources[0].participants[0].side, "away");
         }
+      } else if (homeTeam === "Vítkovice") {
+        assert.deepEqual(sources, [{
+          source: "Flashscore Mobile", url: "https://www.flashscore.mobi/hockey/?d=0&s=3", date: "2026-12-06",
+          state: "final", score: "2-4", snippet: "10:00 Vítkovice - Plzen 2-4ot", completion: "ot",
+        }]);
       } else {
         assert.equal(sources[0].url, "https://league.example/results");
         assert.match(sources[0].snippet, /^Dec 6, 2026 — /);
@@ -253,10 +275,10 @@ test("looks up web scores before Gemini and only settles with matching final evi
       }
 
       const awaitingScore = homeTeam === "Mike" && sources.length === 3;
-      const status = awaitingScore ? "pending" : homeTeam === "India" ? "half_won" : "won";
-      const score = status === "pending" ? "" : "3-2";
+      const status = awaitingScore ? "pending" : { India: "half_won", Vítkovice: "lost" }[homeTeam] ?? "won";
+      const score = status === "pending" ? "" : homeTeam === "Vítkovice" ? "2-4" : "3-2";
       const sourceIndex = homeTeam === "Mike" ? 4 : 1;
-      const reason = awaitingScore ? "Placar final ausente." : "Final: 3-2. [" + sourceIndex + "] A linha foi confirmada.";
+      const reason = awaitingScore ? "Placar final ausente." : "Final: " + score + ". [" + sourceIndex + "] A linha foi confirmada.";
       const part = { text: JSON.stringify({ status, score, reason }) };
       if (homeTeam === "Quebec") part.text = '{"status":"won",}';
       if (homeTeam === "HC Tambov") part.text = "Resultado encontrado:\n```json\n" + part.text + "\n```";
@@ -288,16 +310,17 @@ test("looks up web scores before Gemini and only settles with matching final evi
 
   const db = createClient("https://supabase.example", "test", { auth: { persistSession: false, autoRefreshToken: false } });
   const simulation = await checkResults({ db, userId: "user-A", now, dryRun: true });
-  assert.equal(simulation.checked, 9);
-  assert.equal(simulation.settled, 3);
+  assert.equal(simulation.checked, 11);
+  assert.equal(simulation.settled, 4);
   assert.deepEqual(updates, []);
 
   const report = await checkResults({ db, userId: "user-A", now });
-  assert.equal(report.settled, 2);
+  assert.equal(report.settled, 3);
   assert.equal(report.errors, 2);
   assert.equal(report.halfWon, 1);
   assert.deepEqual(updates.sort((a, b) => a.id.localeCompare(b.id)), [
     { id: "mixed", status: "meia_ganha", payout_override: 75 },
+    { id: "mobile", status: "perdida", payout_override: null },
     { id: "won", status: "ganha", payout_override: null },
   ]);
   assert.equal(report.live[0].id, "live");
@@ -306,6 +329,11 @@ test("looks up web scores before Gemini and only settles with matching final evi
   assert.equal(pending("future").reason, "agendada");
   assert.equal(pending("conflict").reason, "registro_alterado");
   assert.equal(pending("unconfirmed").detail, "Gemini: Placar final ausente.");
+  assert.equal(pending("unconfirmed-tennis").detail,
+    "Busca na web: jogo não encontrado ou sem placar final confirmado · Sofascore HTTP 403 [tennis, 2026-12-06] · Sofascore HTTP 403 [tennis, 2026-12-07]");
+  assert.deepEqual(sourceWarnings.mock.calls.map(({ arguments: args }) => args[0]).sort(), [
+    "Sofascore HTTP 403 [tennis, 2026-12-06]", "Sofascore HTTP 403 [tennis, 2026-12-07]",
+  ]);
   assert.equal(pending("no-results").reason, "resultado_final_nao_confirmado");
   assert.equal(pending("quota").detail, "Gemini fallback falhou: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
   assert.match(pending("invalid-json").detail, /^Gemini fallback falhou: O objeto JSON retornado é inválido\. .+/);
@@ -318,9 +346,9 @@ test("looks up web scores before Gemini and only settles with matching final evi
     homeTeam: "India", awayTeam: "Juliet", sport: "Tênis", date: matchDate,
     market: "Total de games", pick: "Mais de 22.75", odd: 2,
   });
-  assert.equal(searches.length, 7);
+  assert.equal(searches.length, 8);
   assert.equal(searches.filter(({ homeTeam }) => homeTeam === "Mike").length, 2);
-  assert.equal(webSearches.some((query) => /Tambov|Charlie|Echo/.test(query)), false);
+  assert.equal(webSearches.some((query) => /Tambov|Charlie|Echo|Vítkovice/.test(query)), false);
   assert.deepEqual(webSearches.filter((query) => query.includes("Mike")), [
     '"Mike" "November" result',
     "Mike vs November ice hockey result",
@@ -332,8 +360,9 @@ test("looks up web scores before Gemini and only settles with matching final evi
     "/api/v1/sport/tennis/scheduled-events/2026-12-06", "/api/v1/sport/tennis/scheduled-events/2026-12-07",
   ]);
   assert.ok(fetchMock.mock.calls.every(({ arguments: [input] }) =>
-    ["supabase.example", "api.sofascore.com", "google.serper.dev", "generativelanguage.googleapis.com"]
+    ["supabase.example", "api.sofascore.com", "www.flashscore.mobi", "google.serper.dev", "generativelanguage.googleapis.com"]
       .includes(new URL(input).hostname)));
+  assert.equal(fetchMock.mock.calls.filter(({ arguments: [input] }) => new URL(input).hostname === "www.flashscore.mobi").length, 2);
   assert.ok(geminiLogs.mock.calls.some(({ arguments: [tag, raw] }) =>
     tag === "[Gemini placar] HTTP 200" && raw.includes("Final: 3-2.")));
   assert.deepEqual(geminiErrorLogs.mock.calls.map(({ arguments: args }) => args), [[
@@ -352,5 +381,5 @@ test("looks up web scores before Gemini and only settles with matching final evi
   const noGemini = await checkResults({ db, userId: "user-A", now });
   assert.equal(noGemini.settled, 0);
   assert.equal(noGemini.pending[0].detail, "Gemini fallback falhou: GEMINI_API_KEY ausente no servidor.");
-  assert.equal(searches.length, 7);
+  assert.equal(searches.length, 8);
 });

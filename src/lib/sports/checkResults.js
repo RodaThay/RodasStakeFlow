@@ -79,10 +79,9 @@ export async function checkResults({
     const [homeTeam, awayTeam] = names;
     const input = { homeTeam, awayTeam, sport, date: time, market, pick, odd: odds };
     const matchHash = createHash("sha256").update(JSON.stringify([homeTeam, awayTeam, sport, time])).digest("hex");
-    const fallback = process.env.SERPER_API_KEY?.trim() ? "serper" : "no-serper";
-    const evidence = await cache("web-score:v6:" + fallback + ":" + matchHash,
-      (sources) => sources.some((source) => source.state === "final") ? 3600 : 285,
-      () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards), signal);
+    const evidence = await cache("web-score:v7:" + matchHash,
+      ({ sources }) => sources.some((source) => source.state === "final" && source.source !== "Flashscore Mobile") ? 3600 : 120,
+      () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards, now), signal);
     if (signal.aborted) return { reason: "limite_execucao" };
     if (evidence.error === "consulta_em_andamento") return { reason: evidence.error };
     if (evidence.error) return { reason: evidence.error, detail: evidence.detail };
@@ -94,7 +93,8 @@ export async function checkResults({
         () => gradeWebResult(input, sources, key, signal, now), signal);
     }
 
-    const sources = evidence.value ?? [];
+    const { sources, diagnostics } = evidence.value;
+    const unresolved = (reason, detail) => ({ reason, detail: [detail, ...diagnostics].filter(Boolean).join(" · ") || undefined });
     const sofascore = sources.find((source) => source.source === "Sofascore");
     if (sofascore && sofascore.state !== "final") {
       const reason = { inprogress: "ao_vivo", notstarted: "agendada" }[sofascore.state] ?? "resultado_final_nao_confirmado";
@@ -103,32 +103,46 @@ export async function checkResults({
     }
     const hasDirectResult = sources.some((source) => ["Sofascore", "ESPN"].includes(source.source) &&
       (source.state === "live" || (source.state === "final" && source.score)));
-    const enoughResults = sources.filter((source) => source.kind === "organic").length >= 3;
-    let search = hasDirectResult || enoughResults ? await grade(sources) : null;
-    let broadError;
-    if (!signal.aborted && !hasDirectResult && !search?.error &&
-        (!search?.value || search.value.status === "pending")) {
-      const broad = await cache("web-score-broad:v2:" + matchHash, 285,
-        () => searchSerperScores(homeTeam, awayTeam, sport, signal, true), signal);
+    let search = await grade(sources);
+    let searchError;
+    if (!signal.aborted && !hasDirectResult && !search.error &&
+        (!search.value || search.value.status === "pending")) {
+      const fallback = process.env.SERPER_API_KEY?.trim() ? "serper" : "no-serper";
+      const primary = await cache("web-score-serper:v1:" + fallback + ":" + matchHash, 285,
+        () => searchSerperScores(homeTeam, awayTeam, sport, signal), signal);
       if (signal.aborted) return { reason: "limite_execucao" };
-      if (broad.error) broadError = broad;
-      const merged = new Map([...sources, ...(broad.value ?? [])].map((source) => [JSON.stringify(source), source]));
-      const retry = await grade([...merged.values()]);
-      if (retry.value || retry.error || !search?.value) search = retry;
+      if (primary.error) {
+        searchError = primary;
+      } else {
+        const primarySources = [...sources, ...primary.value];
+        if (primary.value.filter((source) => source.kind === "organic").length >= 3) {
+          const result = await grade(primarySources);
+          if (result.value || result.error || !search.value) search = result;
+        }
+        if (!signal.aborted && !search.error && (!search.value || search.value.status === "pending")) {
+          const broad = await cache("web-score-broad:v2:" + matchHash, 285,
+            () => searchSerperScores(homeTeam, awayTeam, sport, signal, true), signal);
+          if (signal.aborted) return { reason: "limite_execucao" };
+          if (broad.error) searchError = broad;
+          const merged = new Map([...primarySources, ...(broad.value ?? [])].map((source) => [JSON.stringify(source), source]));
+          const retry = await grade([...merged.values()]);
+          if (retry.value || retry.error || !search.value) search = retry;
+        }
+      }
     }
 
     if (signal.aborted) return { reason: "limite_execucao" };
     if (search.error === "consulta_em_andamento") return { reason: search.error };
     if (search.error) {
-      return { reason: "erro_gemini", detail: "Gemini fallback falhou: " + (search.detail ?? search.error) };
+      return unresolved("erro_gemini", "Gemini fallback falhou: " + (search.detail ?? search.error));
     }
     if (search.value?.status === "pending") {
       const reason = search.value.reason.startsWith("Ao vivo:") ? "ao_vivo" : "resultado_final_nao_confirmado";
-      return { reason, detail: "Gemini: " + search.value.reason.replaceAll(key, "[chave omitida]") };
+      return unresolved(reason, "Gemini: " + search.value.reason.replaceAll(key, "[chave omitida]"));
     }
     if (!search.value) {
-      if (broadError) return { reason: broadError.error, detail: broadError.detail };
-      return { reason: "resultado_final_nao_confirmado", detail: "Busca na web: jogo não encontrado ou sem placar final confirmado" };
+      if (searchError) return unresolved(searchError.error, searchError.detail);
+      return unresolved("resultado_final_nao_confirmado", "Busca na web: jogo não encontrado ou sem placar final confirmado");
     }
 
     const id = "search:" + JSON.stringify([new Date(time).toISOString().slice(0, 10), ...names.map(normalizeParticipant).sort()]);
