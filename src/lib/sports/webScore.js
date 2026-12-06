@@ -198,6 +198,27 @@ function mentionsDate(text, dates) {
   return dates.some((value) => words.includes(normalizeParticipant(value)));
 }
 
+function renderedScoreEntries(source, dates) {
+  const text = source.matchPage
+    .replace(/^(?:URL Source|Published Time|Warning):[^\r\n]*$/gim, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\bscores?\s*(?:&|and)\s*predictions?\b/gi, "score");
+  const samePageDate = mentionsDate(text, dates) ||
+    (!calendarDate.test(text) && mentionsDate(resultFields(source).join(" "), dates));
+  // A rendered page can include navigation and other fixtures. Check the text around each score.
+  const windows = new Set();
+  for (const match of text.matchAll(scorePattern)) {
+    const end = match.index + match[0].length;
+    const before = text.slice(0, match.index).split("\n").slice(-5).join("\n").slice(-220);
+    const after = text.slice(end).split("\n").slice(0, 5).join("\n").slice(0, 220);
+    windows.add(before + match[0] + after);
+  }
+  return [...windows].map((window) => ({
+    url: source.url, fields: [window], samePageDate: samePageDate && !calendarDate.test(window),
+  }));
+}
+
 function verifiedScores(source, match, now) {
   if (source?.source === "ESPN") return source.state === "final" && source.score ? [source.score] : [];
   if (source?.source !== "Serper") return [];
@@ -207,12 +228,7 @@ function verifiedScores(source, match, now) {
   const entries = [source, ...(source.sitelinks ?? [])].map((entry) => ({
     url: entry.url ?? source.url, fields: resultFields(entry), samePageDate: false,
   }));
-  if (source.matchPage) {
-    const fields = Object.values(source.matchPage).map((text) => text.replace(/\bscores?\s*(?:&|and)\s*predictions?\b/gi, "score"));
-    const samePageDate = !calendarDate.test(fields.join(" ")) && mentionsDate(resultFields(source).join(" "), dates);
-    entries.unshift({ url: source.url, fields, samePageDate });
-  }
-
+  if (source.matchPage) entries.unshift(...renderedScoreEntries(source, dates));
   return entries.flatMap(({ url, fields, samePageDate }) => {
     const text = fields.join(" ");
     if (!includesTeams(text, teams) || !(mentionsDate(text, dates) || samePageDate) ||
