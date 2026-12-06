@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { normalize } from "@/utils/format";
 
@@ -17,14 +17,14 @@ function positionMenu(anchor, menu) {
 
   menu.style.minWidth = Math.min(rect.width, maxWidth) + "px";
   menu.style.maxWidth = Math.min(Math.max(rect.width, 352), maxWidth) + "px";
-  menu.style.maxHeight = "15rem";
-  const height = menu.offsetHeight;
+  menu.style.removeProperty("max-height");
+  const height = menu.getBoundingClientRect().height;
   const below = Math.max(0, bottomEdge - rect.bottom - gap - margin);
   const above = Math.max(0, rect.top - topEdge - gap - margin);
   const placeAbove = below < height && above > below;
   const available = placeAbove ? above : below;
 
-  menu.style.maxHeight = "min(15rem, " + available + "px)";
+  if (available < height) menu.style.maxHeight = available + "px";
   menu.style.top = Math.max(topEdge + margin, placeAbove ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + "px";
   menu.style.left = Math.max(leftEdge + margin, Math.min(rect.left, rightEdge - menu.offsetWidth - margin)) + "px";
 }
@@ -63,21 +63,24 @@ export function CustomSelect({
 
   function show(index = -1) {
     if (disabled) return;
-    if (!menu.current.matches(":popover-open")) menu.current.showPopover();
+    if (!menu.current.matches(":popover-open")) {
+      trigger.current?.focus({ preventScroll: true });
+      menu.current.showPopover();
+    }
     setOpen(true);
     setActive(index);
   }
 
-  function close() {
+  const close = useCallback(() => {
     if (menu.current?.matches(":popover-open")) menu.current.hidePopover();
     setOpen(false);
     setFiltering(false);
     setActive(-1);
     typeahead.current = { text: "", time: 0 };
-  }
+  }, []);
 
   function toggle() {
-    if (menu.current.matches(":popover-open")) close();
+    if (open) close();
     else show(editable ? -1 : items.findIndex((option) => option.value === current && !option.disabled));
   }
 
@@ -106,9 +109,9 @@ export function CustomSelect({
     function reposition() {
       if (anchor.current && menu.current?.matches(":popover-open")) positionMenu(anchor.current, menu.current);
     }
-    function outside(event) {
-      if (!field.current || field.current.contains(event.target)) return;
-      if (menu.current?.matches(":popover-open")) menu.current.hidePopover();
+    function outside({ target }) {
+      if (field.current?.contains(target) || menu.current?.contains(target)) return;
+      close();
     }
     function onScroll(event) {
       if (event.target !== menu.current) reposition();
@@ -125,7 +128,7 @@ export function CustomSelect({
       viewport?.removeEventListener("resize", reposition);
       viewport?.removeEventListener("scroll", reposition);
     };
-  }, [open]);
+  }, [open, close]);
 
   function onKeyDown(event) {
     const { key } = event;
@@ -172,12 +175,12 @@ export function CustomSelect({
     id, role: "combobox", "aria-label": ariaLabel ?? (label ? undefined : placeholder),
     "aria-expanded": open, "aria-controls": menuId, "aria-required": required || undefined,
     "aria-invalid": invalid || undefined, "aria-activedescendant": open && active >= 0 ? optionId(active) : undefined,
-    onKeyDown, disabled,
+    disabled,
   };
   const arrow = <ChevronDown size={16} className="custom-select-chevron chevron-motion" aria-hidden="true" />;
   const leading = Icon && <Icon size={16} className="custom-select-icon" aria-hidden="true" />;
 
-  return <div ref={field} className="custom-select">
+  return <div ref={field} className="custom-select" onKeyDown={onKeyDown}>
     {label && <label htmlFor={id}>{label}</label>}
     {editable ? <div ref={anchor} className="custom-select-trigger custom-select-editable">
       {leading}
@@ -208,8 +211,7 @@ export function CustomSelect({
         show(enabled[0]);
       }} />}
     {invalid && <small className="negative" role="alert">Selecione uma opção.</small>}
-    <div ref={menu} id={menuId} popover="auto" role="listbox" aria-label={labelText} className="custom-select-menu"
-      onToggle={(event) => { if (event.currentTarget && !event.currentTarget.matches(":popover-open")) close(); }}>
+    <div ref={menu} id={menuId} popover="manual" role="listbox" aria-label={labelText} className="custom-select-menu">
       {items.length === 0 && <div className="custom-select-empty" role="presentation">Nenhuma opção encontrada.</div>}
       {items.map((option, index) => <button key={option.value} id={optionId(index)} type="button" role="option" tabIndex={-1}
         disabled={option.disabled} aria-selected={option.value === current} data-active={index === active || undefined}
