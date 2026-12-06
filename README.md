@@ -39,7 +39,7 @@ Linhas asiáticas de quarto de ponto são divididas nas linhas adjacentes. Em m�
 
 Coloque o conteúdo da pasta do projeto na raiz do repositório para o GitHub encontrar [.github/workflows/settle-bets.yml](.github/workflows/settle-bets.yml). Na branch padrão, o workflow é agendado aos 5 e 35 minutos de cada hora. O GitHub pode atrasar a execução. O workflow continua com as abas fechadas. A hospedagem na Vercel Hobby usa o GitHub Actions para as verificações em segundo plano.
 
-Em **Settings → Secrets and variables → Actions**, configure `NEXT_PUBLIC_SUPABASE_URL` em **Variables**. Em **Secrets**, configure `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, `API_SPORTS_KEY` e `SERPER_API_KEY`.
+Em **Settings → Secrets and variables → Actions → Secrets**, configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `API_SPORTS_KEY`, `GEMINI_API_KEY` e `SERPER_API_KEY`. Para a execução local do script, a URL pode vir de `SUPABASE_URL` ou de `NEXT_PUBLIC_SUPABASE_URL`, nessa ordem. O LiveScore não exige uma variável de ambiente.
 
 Para testar a classificação sem alterar as apostas, execute `npm run settle -- --dry-run` ou dispare o workflow manualmente com a opção de simulação. A simulação pode consultar o Gemini e atualizar o cache.
 
