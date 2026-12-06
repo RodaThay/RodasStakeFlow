@@ -5,8 +5,7 @@ import { createResultCache } from "./resultCache.js";
 import { providerFor } from "./providers.js";
 import { ticketOutcome } from "./grading.js";
 import { gradeWebResult, groundedStatuses } from "./groundedResult.js";
-import { firstMatchPage, normalizeParticipant, searchMatchScoreWeb, searchSerperScores } from "./webScore.js";
-import { fetchMatchPageText } from "./matchPage.js";
+import { normalizeParticipant, searchMatchScoreWeb, searchSerperScores } from "./webScore.js";
 
 export function settlementClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -65,7 +64,6 @@ export async function checkResults({
   const tickets = await pendingTickets(db, userId, signal);
   const cache = createResultCache(cacheDb);
   const scoreboards = new Map();
-  const selectedPages = new Map();
   const summary = emptySummary(tickets);
 
   async function resolveWithWebScore(selection) {
@@ -81,8 +79,8 @@ export async function checkResults({
     const [homeTeam, awayTeam] = names;
     const input = { homeTeam, awayTeam, sport, date: time, market, pick, odd: odds };
     const matchHash = createHash("sha256").update(JSON.stringify([homeTeam, awayTeam, sport, time])).digest("hex");
-    const searchProvider = process.env.SERPER_API_KEY?.trim() ? "serper" : "espn";
-    const evidence = await cache("web-score:v5:" + searchProvider + ":" + matchHash,
+    const fallback = process.env.SERPER_API_KEY?.trim() ? "serper" : "no-serper";
+    const evidence = await cache("web-score:v6:" + fallback + ":" + matchHash,
       (sources) => sources.some((source) => source.state === "final") ? 3600 : 285,
       () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards), signal);
     if (signal.aborted) return { reason: "limite_execucao" };
@@ -91,30 +89,24 @@ export async function checkResults({
 
     async function grade(sources) {
       if (!sources.length) return { value: null };
-      let evidence = sources;
-      const page = firstMatchPage(sources, input, now);
-      if (page && (!selectedPages.has(matchHash) || selectedPages.get(matchHash) === page.url)) {
-        selectedPages.set(matchHash, page.url);
-        const pageHash = createHash("sha256").update(page.url).digest("hex");
-        const rendered = await cache("match-page-reader:v1:" + pageHash, 120,
-          () => fetchMatchPageText(page.url, signal), signal);
-        if (signal.aborted) return { error: "limite_execucao" };
-        if (rendered.value) {
-          evidence = sources.map((source, index) => index === page.index ? { ...source, matchPage: rendered.value } : source);
-        }
-      }
-      const hash = createHash("sha256").update(JSON.stringify([input, evidence])).digest("hex");
-      return cache("gemini-web-grade:v7:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
-        () => gradeWebResult(input, evidence, key, signal, now), signal);
+      const hash = createHash("sha256").update(JSON.stringify([input, sources])).digest("hex");
+      return cache("gemini-web-grade:v8:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
+        () => gradeWebResult(input, sources, key, signal, now), signal);
     }
 
     const sources = evidence.value ?? [];
-    const hasEspnResult = sources.some((source) => source.source === "ESPN" &&
+    const sofascore = sources.find((source) => source.source === "Sofascore");
+    if (sofascore && sofascore.state !== "final") {
+      const reason = { inprogress: "ao_vivo", notstarted: "agendada" }[sofascore.state] ?? "resultado_final_nao_confirmado";
+      const detail = sofascore.status ? "Sofascore: " + sofascore.status : undefined;
+      return { reason, detail };
+    }
+    const hasDirectResult = sources.some((source) => ["Sofascore", "ESPN"].includes(source.source) &&
       (source.state === "live" || (source.state === "final" && source.score)));
     const enoughResults = sources.filter((source) => source.kind === "organic").length >= 3;
-    let search = hasEspnResult || enoughResults ? await grade(sources) : null;
+    let search = hasDirectResult || enoughResults ? await grade(sources) : null;
     let broadError;
-    if (!signal.aborted && !hasEspnResult && !search?.error &&
+    if (!signal.aborted && !hasDirectResult && !search?.error &&
         (!search?.value || search.value.status === "pending")) {
       const broad = await cache("web-score-broad:v2:" + matchHash, 285,
         () => searchSerperScores(homeTeam, awayTeam, sport, signal, true), signal);

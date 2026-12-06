@@ -1,12 +1,8 @@
 import { shiftDay } from "../../utils/analytics.js";
 import { normalize } from "../../utils/format.js";
 import { providerFor } from "./providers.js";
-import { matchPageUrl } from "./matchPage.js";
 
 const espnLeagues = new Map([
-  ["football", "soccer/all"],
-  ["hockey", "hockey/nhl"],
-  ["basketball", "basketball/nba"],
   ["baseball", "baseball/mlb"],
   ["rugby", "rugby/270559"],
   ["mma", "mma/ufc"],
@@ -14,6 +10,18 @@ const espnLeagues = new Map([
   ["nfl", "football/nfl"],
 ]);
 const espnHost = "https://site.api.espn.com";
+const sofascoreSlugs = new Map([
+  ["football", "football"], ["hockey", "ice-hockey"], ["basketball", "basketball"],
+  ["tennis", "tennis"], ["volleyball", "volleyball"], ["esports", "esports"],
+  ["cs", "esports"], ["cs2", "esports"], ["csgo", "esports"], ["counterstrike", "esports"],
+  ["lol", "esports"], ["leagueoflegends", "esports"], ["valorant", "esports"],
+]);
+const sofascoreHeaders = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "application/json",
+  Referer: "https://www.sofascore.com/",
+  Origin: "https://www.sofascore.com",
+};
 const englishSports = new Map([
   ["football", "soccer"], ["hockey", "ice hockey"], ["volleyball", "volleyball"],
   ["mma", "mixed martial arts"], ["futebolamericano", "American football"], ["nfl", "American football"],
@@ -22,7 +30,6 @@ const englishSports = new Map([
 const finalLabel = /(?:\b(?:final(?:izado|izada)?|finished|full[ -]?time|FT|encerrad[oa]|terminad[oa])\b|(?<!\p{L})(?:заверш[её]н[ао]?|окончен[ао]?)(?!\p{L}))/iu;
 const nonFinalLabel = /\b(?:live(?!\s+scores?\b)|[123](?:st|nd|rd)\s+period|HT|in progress|scheduled|postponed|cancelled|canceled|suspended|ao vivo|em andamento|agendad[oa]|adiad[oa])\b/i;
 const scorePattern = /\b(\d{1,3})\s*[-–—:]\s*(\d{1,3})\b/g;
-const calendarDate = /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(?:de\s+)?[\p{L}.]+\s+(?:de\s+)?\d{4}|[\p{L}.]+\s+\d{1,2},?\s+\d{4})\b/iu;
 const dateFormatters = ["en-US", "en-GB", "pt-BR", "ru-RU"].flatMap((locale) =>
   ["short", "long"].map((month) => new Intl.DateTimeFormat(locale, {
     day: "numeric", month, year: "numeric", timeZone: "UTC",
@@ -41,6 +48,58 @@ async function request(url, signal, options) {
   });
   if (!response.ok) throw new Error("HTTP " + response.status);
   return response;
+}
+
+function sofascoreTeamMatches(team, name) {
+  return [team?.name, team?.shortName].some((value) =>
+    typeof value === "string" && normalizeParticipant(cleanClubName(value)) === name);
+}
+
+async function sofascoreScore(homeTeam, awayTeam, slug, date, signal, scoreboards) {
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0] ?? new Date(date).toISOString().slice(0, 10);
+  const eventsByDay = await Promise.all([day, shiftDay(day, 1)].map(async (eventDay) => {
+    const url = "https://api.sofascore.com/api/v1/sport/" + slug + "/scheduled-events/" + eventDay;
+    if (!scoreboards.has(url)) {
+      scoreboards.set(url, request(url, signal, { headers: sofascoreHeaders })
+        .then((response) => response.json()).catch(() => null));
+    }
+    const data = await scoreboards.get(url);
+    const events = Array.isArray(data?.events) ? data.events : [];
+    return events.map((event) => ({ event, url, eventDay }));
+  }));
+
+  const home = normalizeParticipant(cleanClubName(homeTeam));
+  const away = normalizeParticipant(cleanClubName(awayTeam));
+  const matches = new Map();
+  for (const [index, { event, url, eventDay }] of eventsByDay.flat().entries()) {
+    const direct = sofascoreTeamMatches(event?.homeTeam, home) && sofascoreTeamMatches(event?.awayTeam, away);
+    const reverse = sofascoreTeamMatches(event?.homeTeam, away) && sofascoreTeamMatches(event?.awayTeam, home);
+    if (direct === reverse) continue;
+    matches.set(event.id ?? "row:" + index, { event, url, eventDay, reverse });
+  }
+  if (matches.size !== 1) return null;
+
+  const { event, url, eventDay, reverse } = matches.values().next().value;
+  const status = event.status?.type;
+  if (status && status !== "finished") {
+    return { source: "Sofascore", state: status, status: event.status.description };
+  }
+  if (status !== "finished") return null;
+
+  const participants = [
+    { name: event.homeTeam.name ?? event.homeTeam.shortName, side: "home", scores: event.homeScore, winner: event.winnerCode === 1 },
+    { name: event.awayTeam.name ?? event.awayTeam.shortName, side: "away", scores: event.awayScore, winner: event.winnerCode === 2 },
+  ];
+  if (reverse) participants.reverse();
+  const scores = participants.map(({ scores }) => scores?.current);
+  if (!scores.every((score) => /^\d+$/.test(score ?? ""))) return null;
+
+  const start = new Date(event.startTimestamp * 1000);
+  return {
+    source: "Sofascore", url, date: Number.isFinite(start.valueOf()) && event.startTimestamp ? start.toISOString() : eventDay,
+    state: "final", score: scores.join("-"), participants,
+    title: homeTeam + " " + scores[0] + " - " + scores[1] + " " + awayTeam + " (FINAL)",
+  };
 }
 
 function espnCompetitor(competitor, name) {
@@ -121,7 +180,7 @@ export async function searchSerperScores(homeTeam, awayTeam, sport, signal, broa
   const sportEnglish = englishSports.get(sportCode ?? normalize(sport)) ?? sportCode ?? sport;
   const [home, away] = [homeTeam, awayTeam].map((name) => cleanClubName(name).replaceAll('"', ""));
   const q = broad ? home + " vs " + away + " " + sportEnglish + " result" :
-    '"' + home + '" "' + away + '" ("final" OR "FT" OR "score" OR "placar" OR "flashscore")';
+    '"' + home + '" "' + away + '" result';
 
   try {
     const response = await request("https://google.serper.dev/search", signal, {
@@ -144,7 +203,14 @@ export async function searchSerperScores(homeTeam, awayTeam, sport, signal, broa
 }
 
 export async function searchMatchScoreWeb(homeTeam, awayTeam, sport, date, signal, scoreboards = new Map()) {
-  const league = espnLeagues.get(providerFor(sport)?.code ?? normalize(sport));
+  const sportCode = providerFor(sport)?.code ?? normalize(sport);
+  const slug = sofascoreSlugs.get(sportCode);
+  if (slug) {
+    const match = await sofascoreScore(homeTeam, awayTeam, slug, date, signal, scoreboards);
+    if (match) return [match];
+    return searchSerperScores(homeTeam, awayTeam, sport, signal);
+  }
+  const league = espnLeagues.get(sportCode);
   let espn;
   if (league) {
     espn = await espnScore(homeTeam, awayTeam, league, date, signal, scoreboards).catch(() => null);
@@ -198,40 +264,18 @@ function mentionsDate(text, dates) {
   return dates.some((value) => words.includes(normalizeParticipant(value)));
 }
 
-function renderedScoreEntries(source, dates) {
-  const text = source.matchPage
-    .replace(/^(?:URL Source|Published Time|Warning):[^\r\n]*$/gim, "")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\bscores?\s*(?:&|and)\s*predictions?\b/gi, "score");
-  const samePageDate = mentionsDate(text, dates) ||
-    (!calendarDate.test(text) && mentionsDate(resultFields(source).join(" "), dates));
-  // A rendered page can include navigation and other fixtures. Check the text around each score.
-  const windows = new Set();
-  for (const match of text.matchAll(scorePattern)) {
-    const end = match.index + match[0].length;
-    const before = text.slice(0, match.index).split("\n").slice(-5).join("\n").slice(-220);
-    const after = text.slice(end).split("\n").slice(0, 5).join("\n").slice(0, 220);
-    windows.add(before + match[0] + after);
-  }
-  return [...windows].map((window) => ({
-    url: source.url, fields: [window], samePageDate: samePageDate && !calendarDate.test(window),
-  }));
-}
-
 function verifiedScores(source, match, now) {
-  if (source?.source === "ESPN") return source.state === "final" && source.score ? [source.score] : [];
+  if (["Sofascore", "ESPN"].includes(source?.source)) return source.state === "final" && source.score ? [source.score] : [];
   if (source?.source !== "Serper") return [];
   const teams = namesFor(match);
   const day = new Date(match.date);
   const dates = matchDateVariants(match.date);
   const entries = [source, ...(source.sitelinks ?? [])].map((entry) => ({
-    url: entry.url ?? source.url, fields: resultFields(entry), samePageDate: false,
+    url: entry.url ?? source.url, fields: resultFields(entry),
   }));
-  if (source.matchPage) entries.unshift(...renderedScoreEntries(source, dates));
-  return entries.flatMap(({ url, fields, samePageDate }) => {
+  return entries.flatMap(({ url, fields }) => {
     const text = fields.join(" ");
-    if (!includesTeams(text, teams) || !(mentionsDate(text, dates) || samePageDate) ||
+    if (!includesTeams(text, teams) || !mentionsDate(text, dates) ||
         nonFinalLabel.test(text) || /\b(?:predictions?|progn[oó]stico|upcoming|pr[eé]via)\b/i.test(text)) return [];
 
     const scores = text.replace(/\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})\b/g, "");
@@ -268,19 +312,4 @@ function verifiedScores(source, match, now) {
 
 export function confirmsWebScore(source, match, score, now = new Date()) {
   return verifiedScores(source, match, now).includes(score);
-}
-
-export function firstMatchPage(sources, match, now) {
-  if (sources.some((source) => verifiedScores(source, match, now).length)) return null;
-  const teams = namesFor(match);
-  const dates = matchDateVariants(match.date);
-  for (const [index, source] of sources.entries()) {
-    if (source.kind !== "organic") continue;
-    const url = matchPageUrl(source.url);
-    const text = resultFields(source).join(" ");
-    if (url && (!calendarDate.test(text) || mentionsDate(text, dates)) && includesTeams(text + " " + url.pathname, teams)) {
-      return { index, url: url.href };
-    }
-  }
-  return null;
 }

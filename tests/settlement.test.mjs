@@ -4,8 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { checkResults } from "../src/lib/sports/checkResults.js";
 import { ticketOutcome } from "../src/lib/sports/grading.js";
 import { normalizeFixture, providerFor } from "../src/lib/sports/providers.js";
-import { confirmsWebScore, firstMatchPage } from "../src/lib/sports/webScore.js";
-import { fetchMatchPageText, matchPageUrl } from "../src/lib/sports/matchPage.js";
+import { confirmsWebScore, searchMatchScoreWeb } from "../src/lib/sports/webScore.js";
 
 test("recognizes only terminal results and preserves scoring details for supported sports", () => {
   const fixtures = [
@@ -92,42 +91,26 @@ test("accepts past scores from result sites without a final label and rejects li
   }, match, "3-2", now), true);
 });
 
-test("validates rendered scores within one day and selects only safe organic match URLs", () => {
-  const match = { homeTeam: "HC Tambov", awayTeam: "Buran Voronezh", date: "2026-12-05T23:50:00Z" };
-  const now = new Date("2026-12-06T15:00:00Z");
-  const url = "https://www.flashscore.com/match/hockey/tambov/buran-voronezh/";
-  const source = { source: "Serper", kind: "organic", url, title: "Tambov vs Buran Voronezh", snippet: "December 5, 2026 — Scheduled" };
-  const scorecard = "[Buran Voronezh](/team/buran/)\n4 - 2\n[Tambov](/team/tambov/)";
-  assert.equal(confirmsWebScore({ ...source, matchPage: scorecard + "\nFINISHED\nDecember 6, 2026" }, match, "2-4", now), true);
-  assert.equal(confirmsWebScore({ ...source, matchPage: scorecard + "\nDecember 4, 2026" }, match, "2-4", now), true);
-  assert.equal(confirmsWebScore({ ...source, matchPage: scorecard + "\nDecember 7, 2026" }, match, "2-4", now), false);
-  assert.equal(confirmsWebScore({
-    ...source,
-    matchPage: "December 5, 2026\n" + "Menu\n".repeat(6) + scorecard + "\nFINISHED\nDecember 7, 2026",
-  }, match, "2-4", now), false);
-  assert.equal(confirmsWebScore({ ...source, matchPage: scorecard }, match, "2-4", now), true);
-  assert.equal(confirmsWebScore({ ...source, matchPage: scorecard + "\nDecember 6, 2026 — 2nd Period" }, match, "2-4", now), false);
-  assert.equal(confirmsWebScore({ ...source, matchPage: scorecard }, match, "4-2", now), false);
-  assert.deepEqual(firstMatchPage([
-    { ...source, url: "https://www.flashscore.com.example.org/match/hockey/tambov/buran-voronezh/" },
-    { ...source, snippet: "December 1, 2026" },
-    source,
-  ], match, now), { index: 2, url });
-  assert.equal(firstMatchPage([{ ...source, matchPage: scorecard }], match, now), null);
-  assert.equal(matchPageUrl("https://www.flashscore.com:8443/match/hockey/game"), null);
-  assert.equal(matchPageUrl("https://www.sofascore.com/ice-hockey/team/tambov/1"), null);
-});
-
-test("gives Jina Reader eight seconds and treats a timeout as missing match text", async (t) => {
-  const signal = AbortSignal.abort(new DOMException("Reader timed out", "TimeoutError"));
-  const timeout = t.mock.method(AbortSignal, "timeout", () => signal);
-  const fetchMock = t.mock.method(globalThis, "fetch", async (_url, options) => {
-    options.signal.throwIfAborted();
-    assert.fail("Expected the reader to time out");
-  });
-  assert.equal(await fetchMatchPageText("https://www.sofascore.com/ice-hockey/match/tambov-buran/123"), null);
-  assert.deepEqual(timeout.mock.calls.map(({ arguments: args }) => args), [[8_000]]);
-  assert.equal(fetchMock.mock.calls[0].arguments[1].signal, signal);
+test("maps ticket sports to Sofascore schedule slugs and deduplicates events", async (t) => {
+  const date = "2026-12-05T23:50:00-03:00";
+  const cases = [
+    ["Futebol", "football"], ["Hoquei", "ice-hockey"], ["Basquete", "basketball"],
+    ["Tênis", "tennis"], ["Vôlei", "volleyball"], ["E-sports", "esports"],
+    ["CS", "esports"], ["LoL", "esports"], ["Valorant", "esports"],
+  ];
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({ events: [{
+    id: 7, homeTeam: { name: "HC Támbov" }, awayTeam: { shortName: "Buran Voronezh" },
+    homeScore: { current: 0 }, awayScore: { current: 4 }, status: { type: "finished" },
+  }] }));
+  for (const [sport, slug] of cases) {
+    const from = fetchMock.mock.calls.length;
+    const [result] = await searchMatchScoreWeb("Tambov", "Buran Voronezh", sport, date);
+    assert.equal(result.score, "0-4");
+    assert.deepEqual(fetchMock.mock.calls.slice(from).map(({ arguments: [url] }) => url), [
+      "https://api.sofascore.com/api/v1/sport/" + slug + "/scheduled-events/2026-12-05",
+      "https://api.sofascore.com/api/v1/sport/" + slug + "/scheduled-events/2026-12-06",
+    ]);
+  }
 });
 
 test("looks up web scores before Gemini and only settles with matching final evidence", async (t) => {
@@ -148,12 +131,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
 
   const now = new Date("2026-12-06T15:00:00Z");
   const matchDate = "2026-12-06T10:00:00Z";
-  const flashscoreUrl = "https://www.flashscore.com/match/hockey/tambov/buran-voronezh/";
-  const blockedMatchUrl = "https://www.sofascore.com/ice-hockey/match/mike-november/123";
-  const readerUrl = "https://r.jina.ai/" + flashscoreUrl;
-  const readerContent = "Title: Tambov vs Buran Voronezh live score\nURL Source: " + flashscoreUrl +
-    "\nMarkdown Content:\n\nDecember 5, 2026\n[Tambov](/team/tambov/)\n3 - 2\n" +
-    "[Buran Voronezh](/team/buran-voronezh/)\nFINISHED\n\n" + "x".repeat(3200);
+  const hockeySchedule = "/api/v1/sport/ice-hockey/scheduled-events/";
   const ticket = (id, title, owner = "user-A") => ({
     id, user_id: owner, updated_at: "2026-12-04T15:00:00Z", status: "pendente", bet_type: "simples",
     sport: "Hóquei", match_date: matchDate, match_title: title, stake: 20, odds: 2.5, potential_return: 50,
@@ -186,27 +164,28 @@ test("looks up web scores before Gemini and only settles with matching final evi
     const url = new URL(input);
     const method = options?.method ?? "GET";
     const payload = options?.body && JSON.parse(options.body);
-    if (url.hostname === "r.jina.ai") {
+    if (url.hostname === "api.sofascore.com") {
       assert.equal(method, "GET");
-      assert.equal(options.headers.Accept, "text/plain");
-      assert.equal(options.redirect, "error");
-      if (url.href === "https://r.jina.ai/" + blockedMatchUrl) return new Response(null, { status: 403 });
-      assert.equal(url.href, readerUrl);
-      return new Response(readerContent);
-    }
-    if (url.hostname === "site.api.espn.com") {
-      assert.equal(url.pathname, "/apis/site/v2/sports/hockey/nhl/scoreboard");
-      assert.equal(url.searchParams.get("dates"), "20261205-20261207");
-      const event = (home, away, live) => ({
-        name: home + " vs " + away, date: matchDate,
-        competitions: [{
-          status: { type: { state: live ? "in" : "post", completed: !live } },
-          competitors: [away, home].map((team, index) => ({
-            homeAway: index === 0 ? "away" : "home", team: { displayName: team }, score: index === 0 ? "2" : "3",
-          })),
-        }],
-      });
-      return Response.json({ events: [event("Charlie", "Delta", true), event("Echo", "Foxtrot", false)] });
+      assert.match(options.headers["User-Agent"], /^Mozilla\/5\.0/);
+      assert.equal(options.headers.Accept, "application/json");
+      assert.equal(options.headers.Referer, "https://www.sofascore.com/");
+      assert.equal(options.headers.Origin, "https://www.sofascore.com");
+      if (url.pathname.startsWith("/api/v1/sport/tennis/scheduled-events/")) {
+        return new Response(null, { status: 403 });
+      }
+      if (url.pathname === hockeySchedule + "2026-12-07") {
+        return Response.json({ events: [{
+          id: 7, homeTeam: { name: "HC Búran Voronézh" }, awayTeam: { name: "Other alias", shortName: "HC Támbov" },
+          status: { type: "finished" }, homeScore: { current: 2 }, awayScore: { current: 3 },
+        }] });
+      }
+      assert.equal(url.pathname, hockeySchedule + "2026-12-06");
+      return Response.json({ events: [
+        { id: 1, homeTeam: { name: "Charlie" }, awayTeam: { name: "Delta" },
+          status: { type: "inprogress", description: "2nd period" }, homeScore: { current: 3 }, awayScore: { current: 2 } },
+        { id: 2, homeTeam: { name: "Echo" }, awayTeam: { name: "Foxtrot" },
+          status: { type: "finished" }, homeScore: { current: 3 }, awayScore: { current: 2 } },
+      ] });
     }
     if (url.hostname === "google.serper.dev") {
       assert.equal(url.pathname, "/search");
@@ -216,7 +195,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
       assert.equal(payload.num, 8);
       const query = payload.q;
       webSearches.push(query);
-      const primary = /^"([^"]+)" "([^"]+)" \("final" OR "FT" OR "score" OR "placar" OR "flashscore"\)$/.exec(query);
+      const primary = /^"([^"]+)" "([^"]+)" result$/.exec(query);
       const queryTeams = primary ?? /^(.*?) vs (.*?) (?:ice hockey|tennis) result$/.exec(query);
       assert.ok(queryTeams, query);
       const [, homeTeam, awayTeam] = queryTeams;
@@ -224,30 +203,17 @@ test("looks up web scores before Gemini and only settles with matching final evi
       const result = { title: homeTeam + " vs " + awayTeam, link: "https://league.example/results",
         snippet: "Dec 6, 2026 — Final: 3-2" };
       if (!primary) {
-        if (homeTeam === "Tambov") return Response.json({ organic: [{
-          ...result, link: "https://www.sofascore.com/ice-hockey/match/tambov-buran/123", snippet: "Dec 6, 2026",
-          richSnippet: { top: { extensions: ["Tambov vs Buran Voronezh"] } },
-          attributes: { competition: "VHL" },
-          sitelinks: [{ title: "Match summary", link: "https://www.sofascore.com/ice-hockey/match/tambov-buran/123" }],
-        }] });
         if (homeTeam === "Mike") return Response.json({ organic: [{ ...result, snippet: "Dec 6, 2025 — Final: 3-2" }] });
         return Response.json({ organic: [] });
       }
       if (homeTeam === "Mike") return Response.json({
         organic: ["results", "calendar", "news"].map((path) => ({
-          ...result, link: path === "results" ? blockedMatchUrl : "https://league.example/" + path,
+          ...result, link: "https://league.example/" + path,
           snippet: "Dec 6, 2026 — Partida em andamento",
         })),
       });
       if (homeTeam === "India") {
         return Response.json({ answerBox: { title: result.title, link: result.link, answer: result.snippet } });
-      }
-      if (homeTeam === "Tambov") {
-        const preview = { ...result, link: flashscoreUrl, snippet: "Dec 6, 2026 — Prévia do jogo" };
-        return Response.json({
-          organic: [preview], answerBox: { title: preview.title, answer: preview.snippet },
-          sportsResults: { games: [{ title: preview.title, date: "2026-12-06", status: "Scheduled" }] },
-        });
       }
       return Response.json({ organic: [result] });
     }
@@ -264,29 +230,21 @@ test("looks up web scores before Gemini and only settles with matching final evi
       if (homeTeam === "Mike") {
         assert.ok([3, 4].includes(sources.length));
       } else {
-        assert.equal(sources.length, homeTeam === "HC Tambov" ? 4 : 1);
+        assert.equal(sources.length, 1);
       }
-      if (["Charlie", "Echo"].includes(homeTeam)) {
-        assert.equal(sources[0].source, "ESPN");
-        assert.equal(sources[0].state, homeTeam === "Charlie" ? "live" : "final");
+      if (["HC Tambov", "Echo"].includes(homeTeam)) {
+        assert.equal(sources[0].source, "Sofascore");
+        assert.equal(sources[0].state, "final");
         assert.equal(sources[0].score, "3-2");
+        if (homeTeam === "HC Tambov") {
+          assert.equal(sources[0].date, "2026-12-07");
+          assert.equal(sources[0].title, "HC Tambov 3 - 2 Buran Voronezh (FINAL)");
+          assert.equal(sources[0].participants[0].side, "away");
+        }
       } else {
-        assert.equal(sources[0].url, homeTeam === "HC Tambov" ? flashscoreUrl :
-          homeTeam === "Mike" ? blockedMatchUrl : "https://league.example/results");
+        assert.equal(sources[0].url, "https://league.example/results");
         assert.match(sources[0].snippet, /^Dec 6, 2026 — /);
         assert.equal(sources[0].kind, homeTeam === "India" ? "answerBox" : "organic");
-        if (homeTeam === "HC Tambov") {
-          assert.equal(sources[1].kind, "answerBox");
-          assert.equal(sources[2].kind, "sportsResults");
-          assert.equal(JSON.parse(sources[2].snippet).status, "Scheduled");
-          assert.equal(sources[3].title, "Tambov vs Buran Voronezh");
-          assert.match(sources[3].richSnippet, /Tambov vs Buran Voronezh/);
-          assert.match(sources[3].attributes, /VHL/);
-          assert.equal(sources[3].sitelinks[0].title, "Match summary");
-          assert.equal(sources[0].matchPage, readerContent.slice(0, 3000));
-        } else if (homeTeam === "Mike") {
-          assert.equal(sources[0].matchPage, undefined);
-        }
       }
       if (homeTeam === "Sierra") {
         return Response.json({ error: {
@@ -295,11 +253,10 @@ test("looks up web scores before Gemini and only settles with matching final evi
       }
 
       const awaitingScore = homeTeam === "Mike" && sources.length === 3;
-      const status = awaitingScore ? "pending" : { Charlie: "pending", India: "half_won" }[homeTeam] ?? "won";
+      const status = awaitingScore ? "pending" : homeTeam === "India" ? "half_won" : "won";
       const score = status === "pending" ? "" : "3-2";
       const sourceIndex = homeTeam === "Mike" ? 4 : 1;
-      const reason = awaitingScore ? "Placar final ausente." : status === "pending" ?
-        "Ao vivo: O jogo está em andamento." : "Final: 3-2. [" + sourceIndex + "] A linha foi confirmada.";
+      const reason = awaitingScore ? "Placar final ausente." : "Final: 3-2. [" + sourceIndex + "] A linha foi confirmada.";
       const part = { text: JSON.stringify({ status, score, reason }) };
       if (homeTeam === "Quebec") part.text = '{"status":"won",}';
       if (homeTeam === "HC Tambov") part.text = "Resultado encontrado:\n```json\n" + part.text + "\n```";
@@ -344,7 +301,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
     { id: "won", status: "ganha", payout_override: null },
   ]);
   assert.equal(report.live[0].id, "live");
-  assert.equal(report.live[0].detail, "Gemini: Ao vivo: O jogo está em andamento.");
+  assert.equal(report.live[0].detail, "Sofascore: 2nd period");
   const pending = (id) => report.pending.find((bet) => bet.id === id);
   assert.equal(pending("future").reason, "agendada");
   assert.equal(pending("conflict").reason, "registro_alterado");
@@ -361,22 +318,21 @@ test("looks up web scores before Gemini and only settles with matching final evi
     homeTeam: "India", awayTeam: "Juliet", sport: "Tênis", date: matchDate,
     market: "Total de games", pick: "Mais de 22.75", odd: 2,
   });
-  assert.equal(searches.length, 8);
+  assert.equal(searches.length, 7);
   assert.equal(searches.filter(({ homeTeam }) => homeTeam === "Mike").length, 2);
-  assert.deepEqual(webSearches.filter((query) => query.includes("Tambov")), [
-    '"Tambov" "Buran Voronezh" ("final" OR "FT" OR "score" OR "placar" OR "flashscore")',
-    "Tambov vs Buran Voronezh ice hockey result",
-  ]);
+  assert.equal(webSearches.some((query) => /Tambov|Charlie|Echo/.test(query)), false);
   assert.deepEqual(webSearches.filter((query) => query.includes("Mike")), [
-    '"Mike" "November" ("final" OR "FT" OR "score" OR "placar" OR "flashscore")',
+    '"Mike" "November" result',
     "Mike vs November ice hockey result",
   ]);
-  assert.equal(webSearches.some((query) => query.startsWith("Echo")), false);
-  assert.equal(fetchMock.mock.calls.filter(({ arguments: [input] }) => new URL(input).hostname === "site.api.espn.com").length, 1);
-  assert.equal(fetchMock.mock.calls.filter(({ arguments: [input] }) => new URL(input).href === readerUrl).length, 1);
-  assert.equal(fetchMock.mock.calls.filter(({ arguments: [input] }) => new URL(input).href === "https://r.jina.ai/" + blockedMatchUrl).length, 1);
+  const schedules = fetchMock.mock.calls.map(({ arguments: [input] }) => new URL(input))
+    .filter((url) => url.hostname === "api.sofascore.com").map(({ pathname }) => pathname).sort();
+  assert.deepEqual(schedules, [
+    hockeySchedule + "2026-12-06", hockeySchedule + "2026-12-07",
+    "/api/v1/sport/tennis/scheduled-events/2026-12-06", "/api/v1/sport/tennis/scheduled-events/2026-12-07",
+  ]);
   assert.ok(fetchMock.mock.calls.every(({ arguments: [input] }) =>
-    ["supabase.example", "site.api.espn.com", "google.serper.dev", "generativelanguage.googleapis.com", "r.jina.ai"]
+    ["supabase.example", "api.sofascore.com", "google.serper.dev", "generativelanguage.googleapis.com"]
       .includes(new URL(input).hostname)));
   assert.ok(geminiLogs.mock.calls.some(({ arguments: [tag, raw] }) =>
     tag === "[Gemini placar] HTTP 200" && raw.includes("Final: 3-2.")));
@@ -388,7 +344,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
   const webSearchCount = webSearches.length;
   delete process.env.SERPER_API_KEY;
   const noSerper = await checkResults({ db, userId: "user-A", now });
-  assert.equal(noSerper.pending.find(({ id }) => id === "won")?.detail, "SERPER_API_KEY ausente nas variáveis de ambiente");
+  assert.equal(noSerper.pending.find(({ id }) => id === "unconfirmed")?.detail, "SERPER_API_KEY ausente nas variáveis de ambiente");
   assert.equal(noSerper.pending.find(({ id }) => id === "conflict")?.reason, "registro_alterado");
   assert.equal(webSearches.length, webSearchCount);
 
@@ -396,5 +352,5 @@ test("looks up web scores before Gemini and only settles with matching final evi
   const noGemini = await checkResults({ db, userId: "user-A", now });
   assert.equal(noGemini.settled, 0);
   assert.equal(noGemini.pending[0].detail, "Gemini fallback falhou: GEMINI_API_KEY ausente no servidor.");
-  assert.equal(searches.length, 8);
+  assert.equal(searches.length, 7);
 });
