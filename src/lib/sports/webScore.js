@@ -13,8 +13,6 @@ const espnLeagues = new Map([
   ["nfl", "football/nfl"],
 ]);
 const espnHost = "https://site.api.espn.com";
-const duckHost = "https://html.duckduckgo.com";
-const browserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
 const finalLabel = /(?:\b(?:final(?:izado|izada)?|finished|full[ -]?time|FT|encerrad[oa]|terminad[oa])\b|(?<!\p{L})(?:заверш[её]н[ао]?|окончен[ао]?)(?!\p{L}))/iu;
 const scorePattern = /\b(\d{1,3})\s*[-–—:]\s*(\d{1,3})\b/g;
 const dateFormatters = ["en-US", "en-GB", "pt-BR", "ru-RU"].flatMap((locale) =>
@@ -26,11 +24,11 @@ const normalizeWords = (value) => String(value ?? "").normalize("NFD")
   .replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 export const normalizeParticipant = (value) => normalizeWords(value).replaceAll(" ", "");
 
-async function request(url, signal, headers) {
+async function request(url, signal, options) {
   const timeout = AbortSignal.timeout(6_000);
   const response = await fetch(url, {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    cache: "no-store", redirect: "error", headers,
+    cache: "no-store", redirect: "error", ...options,
   });
   if (!response.ok) throw new Error("HTTP " + response.status);
   return response;
@@ -84,48 +82,35 @@ async function espnScore(homeTeam, awayTeam, league, date, signal, scoreboards) 
   return matches.length === 1 ? matches[0] : null;
 }
 
-function htmlText(text) {
-  const named = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " ", ndash: "–", mdash: "—" };
-  return text.replace(/<[^>]*>/g, "").replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (entity, value) => {
-    if (!value.startsWith("#")) {
-      const name = value.toLowerCase();
-      return Object.hasOwn(named, name) ? named[name] : entity;
-    }
-    const code = value[1]?.toLowerCase() === "x" ? Number.parseInt(value.slice(2), 16) : Number(value.slice(1));
-    return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
-  }).replace(/\s+/g, " ").trim();
+function serperSource(item, kind) {
+  if (!item || typeof item !== "object") return null;
+  const title = typeof item.title === "string" ? item.title.trim().slice(0, 300) : "";
+  const snippet = kind === "sportsResults" ? JSON.stringify(item).slice(0, 2000) :
+    [item.snippet, item.answer, item.date].filter((value) => typeof value === "string").join(" ").trim().slice(0, 1000);
+  if (!title && !snippet) return null;
+  const url = typeof item.link === "string" && /^https?:\/\//i.test(item.link) ? item.link : undefined;
+  return { source: "Serper", kind, url, title, snippet };
 }
 
-function resultLink(href) {
-  try {
-    const link = new URL(htmlText(href), duckHost);
-    const target = new URL(link.pathname === "/l/" ? link.searchParams.get("uddg") : link.href);
-    return ["http:", "https:"].includes(target.protocol) && !target.username && !target.password ? target.href : null;
-  } catch {
-    return null;
-  }
+async function serperScores(homeTeam, awayTeam, day, key, signal) {
+  const response = await request("https://google.serper.dev/search", signal, {
+    method: "POST",
+    headers: { "X-API-KEY": key, "Content-Type": "application/json" },
+    body: JSON.stringify({ q: homeTeam + " vs " + awayTeam + " " + day + " score result", num: 5 }),
+  });
+  const data = await response.json();
+  const organic = Array.isArray(data?.organic) ? data.organic.slice(0, 5) : [];
+  const sports = data?.sportsResults?.games ?? data?.sportsResults?.matches ?? data?.sportsResults;
+  const events = Array.isArray(sports) ? sports.slice(0, 5) : [sports];
+  return [
+    ...organic.map((item) => serperSource(item, "organic")),
+    serperSource(data?.answerBox, "answerBox"),
+    ...events.map((item) => serperSource(item, "sportsResults")),
+  ].filter(Boolean);
 }
 
-async function duckScores(homeTeam, awayTeam, day, signal) {
-  const url = duckHost + "/html/?q=" + encodeURIComponent(homeTeam + " vs " + awayTeam + " " + day + " score result");
-  const html = await (await request(url, signal, { "User-Agent": browserAgent })).text();
-  const results = [];
-  let current;
-  const elements = /<(a|div)\b([^>]*\bclass\s*=\s*["'][^"']*\bresult__(a|snippet)\b[^"']*["'][^>]*)>([\s\S]*?)<\/\1\s*>/gi;
-  for (const [, , attributes, kind, content] of html.matchAll(elements)) {
-    if (kind === "a") {
-      const href = /\bhref\s*=\s*(["'])(.*?)\1/i.exec(attributes)?.[2];
-      const link = href && resultLink(href);
-      current = link ? { source: "DuckDuckGo", url: link, title: htmlText(content).slice(0, 300) } : null;
-    } else if (current) {
-      const snippet = htmlText(content).slice(0, 700);
-      if (snippet && !results.some((result) => result.url === current.url)) results.push({ ...current, snippet });
-      current = null;
-    }
-    if (results.length === 5) break;
-  }
-  if (!results.length && /anomaly-modal|challenge-form/i.test(html)) throw new Error("desafio de acesso");
-  return results;
+function webSearchError(detail) {
+  return Object.assign(new Error(detail), { resultReason: "erro_busca_placar", resultDetail: detail });
 }
 
 export async function searchMatchScoreWeb(homeTeam, awayTeam, sport, date, signal, scoreboards = new Map()) {
@@ -136,20 +121,19 @@ export async function searchMatchScoreWeb(homeTeam, awayTeam, sport, date, signa
     espn = await espnScore(homeTeam, awayTeam, league, date, signal, scoreboards).catch(() => null);
     if ((espn?.state === "final" && espn.score) || espn?.state === "live") return [espn];
   }
+  const key = process.env.SERPER_API_KEY?.trim();
+  if (!key) throw webSearchError("SERPER_API_KEY ausente nas variáveis de ambiente");
   try {
-    const results = await duckScores(homeTeam, awayTeam, day, signal);
+    const results = await serperScores(homeTeam, awayTeam, day, key, signal);
     return espn ? [espn, ...results] : results;
   } catch (error) {
-    if (espn) return [espn];
-    throw Object.assign(new Error("DuckDuckGo: " + error.message), {
-      resultReason: "erro_busca_placar", resultDetail: "Busca de placar indisponível. DuckDuckGo: " + error.message,
-    });
+    throw webSearchError("Busca de placar indisponível. Serper: " + error.message.replaceAll(key, "[chave omitida]"));
   }
 }
 
 export function confirmsWebScore(source, { homeTeam, awayTeam, date }, score) {
   if (source?.source === "ESPN") return source.state === "final" && source.score === score;
-  if (source?.source !== "DuckDuckGo") return false;
+  if (source?.source !== "Serper") return false;
   const text = source.title + " " + source.snippet;
   const words = normalizeParticipant(text);
   const teamText = " " + normalizeWords(text) + " ";

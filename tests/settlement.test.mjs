@@ -47,7 +47,7 @@ test("preserves explicit payouts and rejects inconsistent or unverifiable settle
 
 test("rejects web evidence from another date, an ambiguous prediction, or a different score", () => {
   const match = { homeTeam: "HC Tambov", awayTeam: "Buran Voronezh", date: "2026-12-05T23:50:00Z" };
-  const source = { source: "DuckDuckGo", title: "HC Tambov vs Buran Voronezh", snippet: "Dec 5, 2026 — Final: 3-2" };
+  const source = { source: "Serper", title: "HC Tambov vs Buran Voronezh", snippet: "Dec 5, 2026 — Final: 3-2" };
   assert.equal(confirmsWebScore(source, match, "3-2"), true);
   assert.equal(confirmsWebScore(source, match, "2-3"), false);
   assert.equal(confirmsWebScore({ ...source, snippet: "Dec 5, 2025 — Final: 3-2" }, match, "3-2"), false);
@@ -63,10 +63,10 @@ test("looks up web scores before Gemini and only settles with matching final evi
   const geminiLogs = t.mock.method(console, "log", () => {});
   const geminiErrorLogs = t.mock.method(console, "error", () => {});
   const previousEnv = {
-    API_SPORTS_KEY: process.env.API_SPORTS_KEY,
+    SERPER_API_KEY: process.env.SERPER_API_KEY,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   };
-  process.env.API_SPORTS_KEY = "sports-test";
+  process.env.SERPER_API_KEY = "serper-test";
   process.env.GEMINI_API_KEY = "gemini-test";
   t.after(() => {
     for (const [key, value] of Object.entries(previousEnv)) {
@@ -123,19 +123,30 @@ test("looks up web scores before Gemini and only settles with matching final evi
       });
       return Response.json({ events: [event("Charlie", "Delta", true), event("Echo", "Foxtrot", false)] });
     }
-    if (url.hostname === "html.duckduckgo.com") {
-      assert.match(options.headers["User-Agent"], /^Mozilla/);
-      const query = url.searchParams.get("q");
+    if (url.hostname === "google.serper.dev") {
+      assert.equal(url.pathname, "/search");
+      assert.equal(method, "POST");
+      assert.equal(options.headers["X-API-KEY"], "serper-test");
+      assert.equal(options.headers["Content-Type"], "application/json");
+      assert.equal(payload.num, 5);
+      const query = payload.q;
       webSearches.push(query);
       const [homeTeam, tail] = query.split(" vs ");
       const awayTeam = tail.replace(" 2026-12-05 score result", "");
-      if (homeTeam === "No games") return new Response("<p>No results</p>");
+      if (homeTeam === "No games") return Response.json({ organic: [] });
       const detail = homeTeam === "Mike" ? "Partida em andamento" : "Final";
-      return new Response(
-        '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fleague.example%2Fresults&amp;rut=123">' +
-        homeTeam + ' vs <b>' + awayTeam + '</b></a>' +
-        '<a class="result__snippet">Dec 5, 2026 &mdash; ' + detail + ': 3-2</a>',
-      );
+      const result = { title: homeTeam + " vs " + awayTeam, link: "https://league.example/results",
+        snippet: "Dec 5, 2026 — " + detail + ": 3-2" };
+      if (homeTeam === "India") {
+        return Response.json({ answerBox: { title: result.title, link: result.link, answer: result.snippet } });
+      }
+      if (homeTeam === "HC Tambov") {
+        return Response.json({
+          organic: [result], answerBox: { title: result.title, answer: result.snippet },
+          sportsResults: { games: [{ title: result.title, date: "2026-12-05", status: "Final", score: "3-2" }] },
+        });
+      }
+      return Response.json({ organic: [result] });
     }
     if (url.hostname === "generativelanguage.googleapis.com") {
       assert.equal(url.pathname, "/v1beta/models/gemini-3.5-flash-lite:generateContent");
@@ -146,7 +157,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
       const { selection, sources } = JSON.parse(payload.contents[0].parts[0].text);
       searches.push(selection);
       const { homeTeam } = selection;
-      assert.equal(sources.length, 1);
+      assert.equal(sources.length, homeTeam === "HC Tambov" ? 3 : 1);
       if (["Charlie", "Echo"].includes(homeTeam)) {
         assert.equal(sources[0].source, "ESPN");
         assert.equal(sources[0].state, homeTeam === "Charlie" ? "live" : "final");
@@ -154,6 +165,12 @@ test("looks up web scores before Gemini and only settles with matching final evi
       } else {
         assert.equal(sources[0].url, "https://league.example/results");
         assert.match(sources[0].snippet, /^Dec 5, 2026 — /);
+        assert.equal(sources[0].kind, homeTeam === "India" ? "answerBox" : "organic");
+        if (homeTeam === "HC Tambov") {
+          assert.equal(sources[1].kind, "answerBox");
+          assert.equal(sources[2].kind, "sportsResults");
+          assert.equal(JSON.parse(sources[2].snippet).score, "3-2");
+        }
       }
       if (homeTeam === "Sierra") {
         return Response.json({ error: {
@@ -199,7 +216,6 @@ test("looks up web scores before Gemini and only settles with matching final evi
   assert.equal(simulation.settled, 3);
   assert.deepEqual(updates, []);
 
-  delete process.env.API_SPORTS_KEY;
   const report = await checkResults({ db, userId: "user-A", now });
   assert.equal(report.settled, 2);
   assert.equal(report.errors, 2);
@@ -232,13 +248,20 @@ test("looks up web scores before Gemini and only settles with matching final evi
   assert.equal(webSearches.some((query) => query.startsWith("Echo")), false);
   assert.equal(fetchMock.mock.calls.filter(({ arguments: [input] }) => new URL(input).hostname === "site.api.espn.com").length, 1);
   assert.ok(fetchMock.mock.calls.every(({ arguments: [input] }) =>
-    ["supabase.example", "site.api.espn.com", "html.duckduckgo.com", "generativelanguage.googleapis.com"].includes(new URL(input).hostname)));
+    ["supabase.example", "site.api.espn.com", "google.serper.dev", "generativelanguage.googleapis.com"].includes(new URL(input).hostname)));
   assert.ok(geminiLogs.mock.calls.some(({ arguments: [tag, raw] }) =>
     tag === "[Gemini placar] HTTP 200" && raw.includes("Final: 3-2.")));
   assert.deepEqual(geminiErrorLogs.mock.calls.map(({ arguments: args }) => args), [[
     "[Gemini placar] HTTP 429",
     '{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for key [chave omitida]."}}',
   ]]);
+
+  const webSearchCount = webSearches.length;
+  delete process.env.SERPER_API_KEY;
+  const noSerper = await checkResults({ db, userId: "user-A", now });
+  assert.equal(noSerper.pending.find(({ id }) => id === "won")?.detail, "SERPER_API_KEY ausente nas variáveis de ambiente");
+  assert.equal(noSerper.pending.find(({ id }) => id === "conflict")?.reason, "registro_alterado");
+  assert.equal(webSearches.length, webSearchCount);
 
   delete process.env.GEMINI_API_KEY;
   const noGemini = await checkResults({ db, userId: "user-A", now });
