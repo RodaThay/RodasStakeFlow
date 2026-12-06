@@ -60,6 +60,37 @@ test("rejects web evidence from another date, an ambiguous prediction, or a diff
   }, { ...match, homeTeam: "Тамбов", awayTeam: "Буран" }, "3-2"), true);
 });
 
+test("accepts past scores from result sites without a final label and rejects live or scheduled scores", () => {
+  const match = { homeTeam: "HC Tambov", awayTeam: "Buran Voronezh", date: "2026-12-05T18:00:00Z" };
+  const now = new Date("2026-12-06T05:00:00Z");
+  const source = { source: "Serper", title: "Tambov 3:2 Buran Voronezh", snippet: "December 5, 2026" };
+  for (const host of ["flashscore.com.br", "sofascore.com", "aiscore.com", "livescore.com", "vhlru.ru"]) {
+    assert.equal(confirmsWebScore({ ...source, url: "https://www." + host + "/game" }, match, "3-2", now), true);
+  }
+  const flashscore = { ...source, url: "https://www.flashscore.com/game" };
+  for (const status of ["Live", "1st Period", "2nd Period", "HT", "Scheduled", "Postponed"]) {
+    assert.equal(confirmsWebScore({ ...flashscore, attributes: status }, match, "3-2", now), false, status);
+  }
+  assert.equal(confirmsWebScore({ ...flashscore, title: "Tambov 3:2 Buran Voronezh live score" }, match, "3-2", now), true);
+  assert.equal(confirmsWebScore(flashscore, match, "3-2", new Date("2026-12-04")), false);
+  assert.equal(confirmsWebScore({ ...flashscore, url: "https://flashscore.com.example.org/game" }, match, "3-2", now), false);
+  assert.equal(confirmsWebScore({ ...flashscore, title: "Tambov vs Buran Voronezh", snippet: "December 5, 2026 at 03:20" },
+    match, "03-20", now), false);
+  assert.equal(confirmsWebScore({
+    ...flashscore, snippet: "December 5, 2026. Toros 4-1 Ryazan.",
+  }, match, "4-1", now), false);
+  assert.equal(confirmsWebScore({
+    ...flashscore, title: "Tambov vs Buran Voronezh", snippet: "December 5, 2026. Toros 4-1 Ryazan.",
+  }, match, "4-1", now), false);
+  assert.equal(confirmsWebScore({
+    ...flashscore, title: "Tambov vs Buran Voronezh", snippet: "December 5, 2026 — 3:2",
+  }, match, "3-2", now), true);
+  assert.equal(confirmsWebScore({
+    ...flashscore, title: "Tambov", snippet: "",
+    sitelinks: [{ title: "Tambov 3-2 Buran Voronezh", snippet: "December 5, 2026", url: flashscore.url }],
+  }, match, "3-2", now), true);
+});
+
 test("looks up web scores before Gemini and only settles with matching final evidence", async (t) => {
   const geminiLogs = t.mock.method(console, "log", () => {});
   const geminiErrorLogs = t.mock.method(console, "error", () => {});
@@ -132,7 +163,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
       assert.equal(payload.num, 8);
       const query = payload.q;
       webSearches.push(query);
-      const primary = /^"([^"]+)" "([^"]+)" (?:ice hockey|tennis) score December 5, 2026$/.exec(query);
+      const primary = /^"([^"]+)" "([^"]+)" flashscore OR sofascore OR score$/.exec(query);
       const queryTeams = primary ?? /^(.*?) vs (.*?) (?:ice hockey|tennis) result$/.exec(query);
       assert.ok(queryTeams, query);
       const [, homeTeam, awayTeam] = queryTeams;
@@ -140,7 +171,12 @@ test("looks up web scores before Gemini and only settles with matching final evi
       const result = { title: homeTeam + " vs " + awayTeam, link: "https://league.example/results",
         snippet: "Dec 5, 2026 — Final: 3-2" };
       if (!primary) {
-        if (homeTeam === "Tambov") return Response.json({ organic: [result] });
+        if (homeTeam === "Tambov") return Response.json({ organic: [{
+          ...result, link: "https://www.flashscore.com/game", snippet: "Dec 5, 2026",
+          richSnippet: { top: { extensions: ["Tambov 3:2 Buran Voronezh"] } },
+          attributes: { competition: "VHL" },
+          sitelinks: [{ title: "Match summary", link: "https://www.flashscore.com/game/summary" }],
+        }] });
         if (homeTeam === "Mike") return Response.json({ organic: [{ ...result, snippet: "Dec 5, 2025 — Final: 3-2" }] });
         return Response.json({ organic: [] });
       }
@@ -188,6 +224,9 @@ test("looks up web scores before Gemini and only settles with matching final evi
           assert.equal(sources[2].kind, "sportsResults");
           assert.equal(JSON.parse(sources[2].snippet).status, "Scheduled");
           assert.equal(sources[3].title, "Tambov vs Buran Voronezh");
+          assert.match(sources[3].richSnippet, /Tambov 3:2 Buran Voronezh/);
+          assert.match(sources[3].attributes, /VHL/);
+          assert.equal(sources[3].sitelinks[0].title, "Match summary");
         }
       }
       if (homeTeam === "Sierra") {
@@ -246,10 +285,11 @@ test("looks up web scores before Gemini and only settles with matching final evi
     { id: "won", status: "ganha", payout_override: null },
   ]);
   assert.equal(report.live[0].id, "live");
+  assert.equal(report.live[0].detail, "Gemini: Ao vivo: O jogo está em andamento.");
   const pending = (id) => report.pending.find((bet) => bet.id === id);
   assert.equal(pending("future").reason, "agendada");
   assert.equal(pending("conflict").reason, "registro_alterado");
-  assert.equal(pending("unconfirmed").detail, "Busca na web: jogo não encontrado ou sem placar final confirmado");
+  assert.equal(pending("unconfirmed").detail, "Gemini: Placar final ausente.");
   assert.equal(pending("no-results").reason, "resultado_final_nao_confirmado");
   assert.equal(pending("quota").detail, "Gemini fallback falhou: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
   assert.match(pending("invalid-json").detail, /^Gemini fallback falhou: O objeto JSON retornado é inválido\. .+/);
@@ -265,11 +305,11 @@ test("looks up web scores before Gemini and only settles with matching final evi
   assert.equal(searches.length, 8);
   assert.equal(searches.filter(({ homeTeam }) => homeTeam === "Mike").length, 2);
   assert.deepEqual(webSearches.filter((query) => query.includes("Tambov")), [
-    '"Tambov" "Buran Voronezh" ice hockey score December 5, 2026',
+    '"Tambov" "Buran Voronezh" flashscore OR sofascore OR score',
     "Tambov vs Buran Voronezh ice hockey result",
   ]);
   assert.deepEqual(webSearches.filter((query) => query.includes("Mike")), [
-    '"Mike" "November" ice hockey score December 5, 2026',
+    '"Mike" "November" flashscore OR sofascore OR score',
     "Mike vs November ice hockey result",
   ]);
   assert.equal(webSearches.some((query) => query.startsWith("Echo")), false);

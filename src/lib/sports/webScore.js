@@ -18,8 +18,8 @@ const englishSports = new Map([
   ["mma", "mixed martial arts"], ["futebolamericano", "American football"], ["nfl", "American football"],
   ["esports", "esports"],
 ]);
-const searchDate = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
 const finalLabel = /(?:\b(?:final(?:izado|izada)?|finished|full[ -]?time|FT|encerrad[oa]|terminad[oa])\b|(?<!\p{L})(?:заверш[её]н[ао]?|окончен[ао]?)(?!\p{L}))/iu;
+const nonFinalLabel = /\b(?:live(?!\s+scores?\b)|[123](?:st|nd|rd)\s+period|HT|in progress|scheduled|postponed|cancelled|canceled|suspended|ao vivo|em andamento|agendad[oa]|adiad[oa])\b/i;
 const scorePattern = /\b(\d{1,3})\s*[-–—:]\s*(\d{1,3})\b/g;
 const dateFormatters = ["en-US", "en-GB", "pt-BR", "ru-RU"].flatMap((locale) =>
   ["short", "long"].map((month) => new Intl.DateTimeFormat(locale, {
@@ -89,28 +89,37 @@ async function espnScore(homeTeam, awayTeam, league, date, signal, scoreboards) 
   return matches.length === 1 ? matches[0] : null;
 }
 
-function serperSource(item, kind) {
+function serperText(item, kind) {
   if (!item || typeof item !== "object") return null;
   const title = typeof item.title === "string" ? item.title.trim().slice(0, 300) : "";
   const snippet = kind === "sportsResults" ? JSON.stringify(item).slice(0, 2000) :
     [item.snippet, item.answer, item.date].filter((value) => typeof value === "string").join(" ").trim().slice(0, 1000);
-  if (!title && !snippet) return null;
   const url = typeof item.link === "string" && /^https?:\/\//i.test(item.link) ? item.link : undefined;
-  return { source: "Serper", kind, url, title, snippet };
+  const richSnippet = item.richSnippet == null ? undefined : JSON.stringify(item.richSnippet).slice(0, 2000);
+  const attributes = item.attributes == null ? undefined : JSON.stringify(item.attributes).slice(0, 1500);
+  return { url, title, snippet, richSnippet, attributes };
+}
+
+function serperSource(item, kind) {
+  const text = serperText(item, kind);
+  if (!text) return null;
+  const sitelinks = Array.isArray(item.sitelinks) ? item.sitelinks.slice(0, 6).map((link) => serperText(link)).filter(Boolean) : [];
+  if (!text.title && !text.snippet && !text.richSnippet && !text.attributes && !sitelinks.length) return null;
+  return { source: "Serper", kind, ...text, ...(sitelinks.length ? { sitelinks } : {}) };
 }
 
 function webSearchError(detail) {
   return Object.assign(new Error(detail), { resultReason: "erro_busca_placar", resultDetail: detail });
 }
 
-export async function searchSerperScores(homeTeam, awayTeam, sport, date, signal, broad = false) {
+export async function searchSerperScores(homeTeam, awayTeam, sport, signal, broad = false) {
   const key = process.env.SERPER_API_KEY?.trim();
   if (!key) throw webSearchError("SERPER_API_KEY ausente nas variáveis de ambiente");
   const sportCode = providerFor(sport)?.code;
   const sportEnglish = englishSports.get(sportCode ?? normalize(sport)) ?? sportCode ?? sport;
   const [home, away] = [homeTeam, awayTeam].map((name) => cleanClubName(name).replaceAll('"', ""));
   const q = broad ? home + " vs " + away + " " + sportEnglish + " result" :
-    '"' + home + '" "' + away + '" ' + sportEnglish + " score " + searchDate.format(new Date(date));
+    '"' + home + '" "' + away + '" flashscore OR sofascore OR score';
 
   try {
     const response = await request("https://google.serper.dev/search", signal, {
@@ -139,16 +148,23 @@ export async function searchMatchScoreWeb(homeTeam, awayTeam, sport, date, signa
     espn = await espnScore(homeTeam, awayTeam, league, date, signal, scoreboards).catch(() => null);
     if ((espn?.state === "final" && espn.score) || espn?.state === "live") return [espn];
   }
-  const results = await searchSerperScores(homeTeam, awayTeam, sport, date, signal);
+  const results = await searchSerperScores(homeTeam, awayTeam, sport, signal);
   return espn ? [espn, ...results] : results;
 }
 
-export function confirmsWebScore(source, { homeTeam, awayTeam, date }, score) {
+function isScoreSite(url) {
+  if (!url) return false;
+  try {
+    const { hostname } = new URL(url);
+    return /(?:^|\.)(?:(?:flashscore|sofascore|aiscore|livescore)\.(?:com|net|co|[a-z]{2})(?:\.[a-z]{2})?|vhlru\.ru)$/i.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function confirmsWebScore(source, { homeTeam, awayTeam, date }, score, now = new Date()) {
   if (source?.source === "ESPN") return source.state === "final" && source.score === score;
   if (source?.source !== "Serper") return false;
-  const text = source.title + " " + source.snippet;
-  const words = normalizeParticipant(text);
-  const teamText = " " + normalizeWords(text) + " ";
   const teams = [homeTeam, awayTeam].map((name) => normalizeWords(cleanClubName(name)));
   const day = new Date(date);
   const iso = day.toISOString().slice(0, 10);
@@ -158,9 +174,40 @@ export function confirmsWebScore(source, { homeTeam, awayTeam, date }, score) {
   if (Number(dayOfMonth) > 12 || dayOfMonth === month) {
     dates.push(dayOfMonth + "/" + month + "/" + year, month + "/" + dayOfMonth + "/" + year);
   }
-  const scores = text.replace(/\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})\b/g, "");
-  return teams.every((team) => team && teamText.includes(" " + team + " ")) &&
-    dates.some((value) => words.includes(normalizeParticipant(value))) && finalLabel.test(scores) &&
-    !/\b(?:predictions?|progn[oó]stico|scheduled|upcoming|previa|pr[eé]via)\b/i.test(text) &&
-    [...scores.matchAll(scorePattern)].some(([, first, second]) => first + "-" + second === score);
+  return [source, ...(source.sitelinks ?? [])].some((entry) => {
+    const fields = [entry.title, entry.snippet, entry.richSnippet, entry.attributes].filter(Boolean);
+    const text = fields.join(" ");
+    const words = normalizeParticipant(text);
+    const teamText = " " + normalizeWords(text) + " ";
+    if (!teams.every((team) => team && teamText.includes(" " + team + " ")) ||
+        !dates.some((value) => words.includes(normalizeParticipant(value))) ||
+        nonFinalLabel.test(text) || /\b(?:predictions?|progn[oó]stico|upcoming|pr[eé]via)\b/i.test(text)) return false;
+
+    const scores = text.replace(/\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})\b/g, "");
+    const explicitFinal = finalLabel.test(scores);
+    if (!explicitFinal && !(day < now && isScoreSite(entry.url ?? source.url))) return false;
+
+    const matches = [...scores.matchAll(scorePattern)];
+    return matches.some((match) => {
+      const [value, first, second] = match;
+      if (first + "-" + second !== score) return false;
+      const offset = match.index;
+      const before = scores.slice(0, offset);
+      const after = scores.slice(offset + value.length);
+      const beforeWords = " " + normalizeWords(before);
+      const afterWords = normalizeWords(after) + " ";
+      const betweenTeams = teams.some((team, index) =>
+        beforeWords.endsWith(" " + team) && afterWords.startsWith(teams[1 - index] + " "));
+      const ambiguousClock = value.includes(":") && second.length === 2 && Number(first) < 24 && Number(second) < 60;
+      const labelledScore = /\b(?:final|score|placar|result(?:ado)?)["'\s:=]*$/i.test(before);
+      if (ambiguousClock && !betweenTeams && !labelledScore) return false;
+      if (explicitFinal || betweenTeams) return true;
+      if (matches.length !== 1) return false;
+      return labelledScore || fields.some((field) => {
+        const content = dates.reduce((value, dateText) => value.replace(" " + normalizeWords(dateText) + " ", " "),
+          " " + normalizeWords(field) + " ");
+        return content.trim() === normalizeWords(value);
+      });
+    });
+  });
 }

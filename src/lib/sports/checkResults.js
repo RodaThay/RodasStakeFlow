@@ -80,7 +80,7 @@ export async function checkResults({
     const input = { homeTeam, awayTeam, sport, date: time, market, pick, odd: odds };
     const matchHash = createHash("sha256").update(JSON.stringify([homeTeam, awayTeam, sport, time])).digest("hex");
     const searchProvider = process.env.SERPER_API_KEY?.trim() ? "serper" : "espn";
-    const evidence = await cache("web-score:v3:" + searchProvider + ":" + matchHash,
+    const evidence = await cache("web-score:v4:" + searchProvider + ":" + matchHash,
       (sources) => sources.some((source) => source.state === "final") ? 3600 : 285,
       () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards), signal);
     if (signal.aborted) return { reason: "limite_execucao" };
@@ -90,8 +90,8 @@ export async function checkResults({
     async function grade(sources) {
       if (!sources.length) return { value: null };
       const hash = createHash("sha256").update(JSON.stringify([input, sources])).digest("hex");
-      return cache("gemini-web-grade:v3:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
-        () => gradeWebResult(input, sources, key, signal), signal);
+      return cache("gemini-web-grade:v4:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
+        () => gradeWebResult(input, sources, key, signal, now), signal);
     }
 
     const sources = evidence.value ?? [];
@@ -102,12 +102,13 @@ export async function checkResults({
     let broadError;
     if (!signal.aborted && !hasEspnResult && !search?.error &&
         (!search?.value || search.value.status === "pending")) {
-      const broad = await cache("web-score-broad:v1:" + matchHash, 285,
-        () => searchSerperScores(homeTeam, awayTeam, sport, time, signal, true), signal);
+      const broad = await cache("web-score-broad:v2:" + matchHash, 285,
+        () => searchSerperScores(homeTeam, awayTeam, sport, signal, true), signal);
       if (signal.aborted) return { reason: "limite_execucao" };
       if (broad.error) broadError = broad;
       const merged = new Map([...sources, ...(broad.value ?? [])].map((source) => [JSON.stringify(source), source]));
-      search = await grade([...merged.values()]);
+      const retry = await grade([...merged.values()]);
+      if (retry.value || retry.error || !search?.value) search = retry;
     }
 
     if (signal.aborted) return { reason: "limite_execucao" };
@@ -115,8 +116,11 @@ export async function checkResults({
     if (search.error) {
       return { reason: "erro_gemini", detail: "Gemini fallback falhou: " + (search.detail ?? search.error) };
     }
-    if (search.value?.status === "pending" && search.value.reason.startsWith("Ao vivo:")) return { reason: "ao_vivo" };
-    if (!search.value || search.value.status === "pending") {
+    if (search.value?.status === "pending") {
+      const reason = search.value.reason.startsWith("Ao vivo:") ? "ao_vivo" : "resultado_final_nao_confirmado";
+      return { reason, detail: "Gemini: " + search.value.reason.replaceAll(key, "[chave omitida]") };
+    }
+    if (!search.value) {
       if (broadError) return { reason: broadError.error, detail: broadError.detail };
       return { reason: "resultado_final_nao_confirmado", detail: "Busca na web: jogo não encontrado ou sem placar final confirmado" };
     }
