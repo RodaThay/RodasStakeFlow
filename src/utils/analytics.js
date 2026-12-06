@@ -1,5 +1,5 @@
-import { dayKey } from "./format.js";
-import { isGreen, isRed, sum } from "./bets.js";
+import { dayKey, toInput } from "./format.js";
+import { isGreen, isRed, roundMoney, sum } from "./bets.js";
 
 export const PERIODS = {
   today: "Hoje", yesterday: "Ontem", week: "Últimos 7 dias", month: "Mês atual",
@@ -117,6 +117,61 @@ export function monthSeries(days, today = dayKey()) {
       current: currentDate <= today ? currentTotal : null,
       previous: index < daysInMonth(previous) ? previousTotal : null,
     };
+  });
+}
+
+export const CHART_HOUR = 60 * 60 * 1000;
+export const CHART_DAY_END = 24 * CHART_HOUR - 1;
+
+function timeOfDay(value) {
+  const [, hours, minutes] = /T(\d{2}):(\d{2})$/.exec(toInput(value));
+  return Number(hours) * CHART_HOUR + Number(minutes) * 60_000 + value % 60_000;
+}
+
+export function chartTimeLabel(time) {
+  const hours = String(Math.floor(time / CHART_HOUR)).padStart(2, "0");
+  const minutes = String(Math.floor(time % CHART_HOUR / 60_000)).padStart(2, "0");
+  return hours + ":" + minutes;
+}
+
+export function intradaySeries(bets, now = Date.now()) {
+  const today = dayKey(now);
+  const yesterday = shiftDay(today, -1);
+  const until = Math.max(1, timeOfDay(now));
+  const changes = new Map([0, CHART_DAY_END, until].map((time) => [time, { current: 0, previous: 0 }]));
+
+  for (const bet of bets) {
+    if (bet.status === "pendente") continue;
+    const timestamp = Date.parse(bet.settled_at ?? bet.created_at);
+    if (!Number.isFinite(timestamp) || timestamp > now) continue;
+    const date = dayKey(timestamp);
+    if (date !== today && date !== yesterday) continue;
+
+    // Leave a zero baseline at midnight, including when a result is recorded at that instant.
+    const time = Math.max(1, timeOfDay(timestamp));
+    const point = changes.get(time) ?? { current: 0, previous: 0 };
+    point[date === today ? "current" : "previous"] += Number(bet.net_profit ?? 0);
+    changes.set(time, point);
+  }
+
+  let current = 0;
+  let previous = 0;
+  return [...changes.entries()].sort(([a], [b]) => a - b).map(([time, change]) => {
+    current = roundMoney(current + change.current);
+    previous = roundMoney(previous + change.previous);
+    return { time, current: time <= until ? current : null, previous };
+  });
+}
+
+export function weekSeries(days, today = dayKey()) {
+  let current = 0;
+  let previous = 0;
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = shiftDay(today, index - 6);
+    const comparisonDate = shiftDay(date, -7);
+    current = roundMoney(current + (days.get(date)?.profit ?? 0));
+    previous = roundMoney(previous + (days.get(comparisonDate)?.profit ?? 0));
+    return { day: date.slice(8) + "/" + date.slice(5, 7), current, previous };
   });
 }
 

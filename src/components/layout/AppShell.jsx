@@ -15,15 +15,18 @@ import { BankrollDialog } from "./BankrollDialog";
 export function AppShell({ email, userId, children }) {
   const state = useBankrollState();
   const path = usePathname();
+  const showTicketActions = path === "/dashboard" || path === "/history";
   const settlement = useSettlement({
-    userId, enabled: path === "/dashboard" || path === "/history", refresh: state.refresh,
+    userId, enabled: showTicketActions, refresh: state.refresh,
   });
   const [editor, setEditor] = useState(null);
   const [bankDialog, setBankDialog] = useState(null);
   const [deleteTicket, setDeleteTicket] = useState(null);
   const fileInput = useRef(null);
   const received = useCallback((ticket) => setEditor({ mode: "print", ticket }), []);
-  const { reading, printError, importImage, clearPrintError } = usePasteBilhete(received, Boolean(state.bankroll) && !editor && !bankDialog);
+  const { reading, printError, printQuota, importImage, clearPrintError } = usePasteBilhete(
+    received, Boolean(state.bankroll) && !editor && !bankDialog, showTicketActions,
+  );
   const openNew = () => setEditor({ mode: "new" });
   const openEdit = (ticket) => setEditor({ mode: "edit", ticket });
 
@@ -51,7 +54,7 @@ export function AppShell({ email, userId, children }) {
   }
 
   return <BankrollContext.Provider value={{
-    ...state, ...settlement, email, openNew, openEdit, openBank, openDelete: setDeleteTicket, reading, openPrint: () => fileInput.current?.click(),
+    ...state, ...settlement, email, openNew, openEdit, openBank, openDelete: setDeleteTicket, reading, printQuota, openPrint: () => fileInput.current?.click(),
   }}>
     <div className="app-shell">
       <a href="#conteudo" className="skip">Pular para o conteúdo</a>

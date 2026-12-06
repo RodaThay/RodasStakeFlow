@@ -5,7 +5,7 @@ import { Activity, Banknote, Building2, ChartNoAxesCombined, ChevronRight, Circl
 import { useBankroll } from "@/hooks/useBankroll";
 import { Empty, PageTitle } from "@/components/ui/Controls";
 import { TicketActions } from "@/components/layout/PageActions";
-import { groups, monthSeries, settledDays, summarize } from "@/utils/analytics";
+import { groups, settledDays, summarize } from "@/utils/analytics";
 import { sum } from "@/utils/bets";
 import { dayKey, number, sign } from "@/utils/format";
 import { amountWithUnits } from "@/utils/units";
@@ -40,9 +40,9 @@ export function Dashboard() {
   const [riskBank, setRiskBank] = useState(null);
   const today = dayKey();
   const days = settledDays(bets);
-  const chart = monthSeries(days, today);
   const monthForCalendar = (dates[1] || today).slice(0, 7);
   const metrics = summarize(filtered);
+  const noGrossLosses = metrics.profitFactor === Infinity;
   const pending = bets.filter((bet) => bet.status === "pendente");
   const monetary = (value, options) => amountWithUnits(value, bankroll, options);
   const numeric = (value) => value == null ? "—" : number(value);
@@ -63,23 +63,25 @@ export function Dashboard() {
       </>}
 
       {bankroll && riskBank === bankroll.id && <RiskDialog bank={bankroll} pending={pending} refresh={refresh} onClose={() => setRiskBank(null)} />}
-      <div className="analytics-grid">
-        <ProfitChart data={chart} bankroll={bankroll} />
-        <Calendar key={monthForCalendar} initialMonth={monthForCalendar} days={days} bankroll={bankroll} />
+      <div className="mt-4 grid min-w-0 gap-3.5">
+        <ProfitChart bets={bets} days={days} bankroll={bankroll} />
+        <Calendar key={monthForCalendar} initialMonth={monthForCalendar} days={days} pending={pending} bankroll={bankroll} />
       </div>
 
       <div className="section-heading dashboard-heading"><h2>Métricas do período</h2></div>
       <div className="metrics-grid extra-metrics">
-        <button type="button" className="metric risk-metric" aria-haspopup="dialog" disabled={!bankroll}
+        <button type="button" className="metric risk-metric arrow-button" aria-haspopup="dialog" disabled={!bankroll}
           onClick={() => setRiskBank(bankroll.id)}>
           <span className="metric-top"><span>Saldo em risco</span><i><ShieldAlert size={17} strokeWidth={1.8} /></i></span>
           <strong>{monetary(sum(pending, "stake"), { unitsFirst: true })}</strong>
           <small>{monetary(sum(pending, "potential_return"))} de retorno em aberto</small>
-          <span className="risk-link">Gerenciar apostas em aberto <ChevronRight size={15} /></span>
+          <span className="risk-link">Gerenciar apostas em aberto <ChevronRight className="chevron-motion arrow-right" size={15} /></span>
         </button>
         <Metric icon={CircleDot} label="Stake média" value={monetary(metrics.averageStake, { unitsFirst: true })} detail="Por aposta registrada" />
         <Metric icon={Banknote} label="Volume total apostado" value={monetary(metrics.volume, { unitsFirst: true })} detail="Soma das stakes do período" />
-        <Metric icon={Activity} label="Fator de lucro" value={metrics.profitFactor === Infinity ? "∞" : numeric(metrics.profitFactor)} detail="Ganhos brutos / perdas brutas" />
+        <Metric icon={Activity} label="Fator de lucro"
+          value={metrics.profitFactor == null || noGrossLosses ? "—" : metrics.profitFactor.toFixed(2)}
+          detail={noGrossLosses ? "Sem perdas no período" : "Ganhos brutos / perdas brutas"} />
         <Metric icon={Coins} label="Lucro médio por aposta" value={monetary(metrics.averageProfit, { showSign: true })} detail="Por aposta liquidada" />
         <Metric icon={Trophy} label="Maior odd batida" value={numeric(metrics.bestOdds)} detail="Entre os bilhetes vencedores" />
       </div>

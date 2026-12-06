@@ -7,25 +7,26 @@ export function Select({ children, icon: Icon, className = "", ...props }) {
   return <span className={"select-wrap " + className}>
     {Icon && <Icon className="select-icon" size={16} aria-hidden />}
     <select {...props}>{children}</select>
-    <ChevronDown className="select-chevron" size={16} aria-hidden />
+    <ChevronDown className="select-chevron chevron-motion" size={16} aria-hidden />
   </span>;
 }
 
-export function Modal({ title, onClose, children, wide = false }) {
+export function Modal({ title, subtitle, onClose, children, wide = false, compact = false }) {
   const ref = useRef(null);
   useEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
+    dialog.querySelector("[data-initial-focus]")?.focus();
     return () => dialog.close();
   }, []);
 
-  return <dialog ref={ref} className={wide ? "modal wide" : "modal"} aria-label={title}
-    onCancel={(event) => { event.preventDefault(); onClose(); }}>
+  return <dialog ref={ref} className={wide ? "modal wide" : compact ? "modal compact" : "modal"} aria-label={title}
+    onCancel={(event) => { event.preventDefault(); event.stopPropagation(); onClose(); }}>
     <div className="modal-head">
-      <h2>{title}</h2>
+      <div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
       <button className="button icon-button" type="button" aria-label="Fechar" onClick={onClose}><X size={19} /></button>
     </div>
-    {children}
+    <div className="modal-content">{children}</div>
   </dialog>;
 }
 

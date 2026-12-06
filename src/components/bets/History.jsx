@@ -1,38 +1,23 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Check, ListChecks, Download, Pencil, RefreshCw, Search, Ticket, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ListChecks, Download, Pencil, RefreshCw, Search, Ticket, Trash2, X } from "lucide-react";
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
 import { TicketActions } from "@/components/layout/PageActions";
 import { Empty, PageTitle, Select } from "@/components/ui/Controls";
 import { summarize } from "@/utils/analytics";
 import { amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
+import { useBetStatus } from "@/hooks/useBetStatus";
+import { BetStatusBadge } from "./BetStatusBadge";
+import { CashOutDialog } from "./CashOutDialog";
 import { BulkDeleteDialog } from "./BulkDeleteDialog";
 import { STATUSES, sum } from "@/utils/bets";
 import { downloadBets } from "@/utils/csv";
 import { money, normalize, number, shortDate, sign } from "@/utils/format";
 
 function TicketCard({ bet, house, bankroll, onEdit, onDelete, onChange, selectable, selected, onSelect }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function settle(status) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const { data, error: failure } = await browserClient().from("bets").update({ status, payout_override: null })
-        .eq("id", bet.id).eq("status", "pendente").eq("updated_at", bet.updated_at).select("id").maybeSingle();
-      if (failure) throw failure;
-      await onChange();
-      if (!data) setError("O bilhete foi alterado em outra sessão.");
-    } catch {
-      setError("Não foi possível liquidar a aposta.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const status = useBetStatus(bet, onChange);
 
   return <article className="panel bet-card">
     <div className="bet-top">
@@ -41,9 +26,9 @@ function TicketCard({ bet, house, bankroll, onEdit, onDelete, onChange, selectab
           checked={selected} onChange={() => onSelect(bet.id)} /> : <span className="empty-icon"><Ticket size={20} /></span>}
         <div><h2>{bet.match_title}</h2><p>{[house || "Sem casa", bet.sport, bet.competition, shortDate(bet.created_at)].filter(Boolean).join(" · ")}</p></div>
       </div>
-      <div className="bet-status"><span className={"badge status-" + bet.status}>{STATUSES[bet.status]}</span>
-        {!selectable && <><button type="button" className="button icon-button" onClick={() => onEdit(bet)} aria-label={"Editar " + bet.match_title}><Pencil size={16} /></button>
-        <button type="button" className="button icon-button danger" onClick={() => onDelete(bet)} disabled={busy}
+      <div className="bet-status"><BetStatusBadge status={bet.status} disabled={status.busy} onChoose={status.choose} />
+        {!selectable && <><button type="button" className="button icon-button" onClick={() => onEdit(bet)} disabled={status.busy} aria-label={"Editar " + bet.match_title}><Pencil size={16} /></button>
+        <button type="button" className="button icon-button danger" onClick={() => onDelete(bet)} disabled={status.busy}
           aria-label={"Excluir " + bet.match_title} title="Excluir bilhete"><Trash2 size={16} /></button></>}
       </div>
     </div>
@@ -53,19 +38,21 @@ function TicketCard({ bet, house, bankroll, onEdit, onDelete, onChange, selectab
       <div>Retorno potencial<strong>{amountWithUnits(bet.potential_return, bankroll)}</strong></div>
       <div>Lucro líquido<strong className={sign(bet.net_profit)}>{bet.status === "pendente" ? "—" : amountWithUnits(bet.net_profit, bankroll, { showSign: true })}</strong></div>
     </div>
-    <details className="bet-details">
-      <summary>{bet.selections.length} {bet.selections.length === 1 ? "seleção" : "seleções"}</summary>
+    <details className="bet-details arrow-details">
+      <summary><ChevronDown size={15} className="chevron-motion" aria-hidden="true" />{bet.selections.length} {bet.selections.length === 1 ? "seleção" : "seleções"}</summary>
       <ul>{bet.selections.map((row, index) => <li key={index}>
         {[row.partida, row.mercado, row.palpite, row.odd && "@" + number(row.odd, 4), row.data_hora && shortDate(row.data_hora)].filter(Boolean).join(" · ")}
       </li>)}</ul>
       {bet.tipster && <p>Tipster {bet.tipster}</p>}{bet.notes && <p>{bet.notes}</p>}
     </details>
     {!selectable && bet.status === "pendente" && <div className="quick-settle">
-      <button type="button" className="button success" disabled={busy} onClick={() => settle("ganha")}><Check size={16} /> Ganha</button>
-      <button type="button" className="button danger" disabled={busy} onClick={() => settle("perdida")}><X size={16} /> Perdida</button>
-      <button type="button" className="button" disabled={busy} onClick={() => settle("anulada")}>Anular</button>
+      <button type="button" className="button success" disabled={status.busy} onClick={() => status.choose("ganha")}><Check size={16} /> Ganha</button>
+      <button type="button" className="button danger" disabled={status.busy} onClick={() => status.choose("perdida")}><X size={16} /> Perdida</button>
+      <button type="button" className="button" disabled={status.busy} onClick={() => status.choose("anulada")}>Anular</button>
     </div>}
-    {error && <p className="notice error" role="alert">{error}</p>}
+    {status.cashOutBet ? <CashOutDialog bet={status.cashOutBet} bankroll={bankroll} busy={status.busy} error={status.error}
+      onClose={status.closeCashOut} onConfirm={status.confirmCashOut} /> :
+      status.error && <p className="notice error" role="alert">{status.error}</p>}
   </article>;
 }
 
@@ -89,8 +76,8 @@ function SettlementNotice({ report }) {
       {report.checked} verificadas de {report.total} · {report.green} greens ({report.halfWon ?? 0} parciais) · {report.red} reds ({report.halfLost ?? 0} parciais) · {report.void} anuladas · {report.live?.length ?? 0} ao vivo
       {report.errors > 0 && " · " + report.errors + " com falha na consulta"}
     </p>
-    {remaining.length > 0 && <details className="settlement-details">
-      <summary>{remaining.length} bilhetes aguardando</summary>
+    {remaining.length > 0 && <details className="settlement-details arrow-details">
+      <summary><ChevronDown size={15} className="chevron-motion" aria-hidden="true" />{remaining.length} bilhetes aguardando</summary>
       <ul>{remaining.map((bet) => <li key={bet.id}>
         <strong>{bet.title}</strong> · {resultReasons[bet.reason] ?? "Aguardando verificação"}
       </li>)}</ul>

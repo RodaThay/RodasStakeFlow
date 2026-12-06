@@ -128,7 +128,7 @@ export function BetEditor({ mode, ticket, onClose, onDelete }) {
   return <Modal title={title} onClose={close} wide>
     {!bankrolls.length ? <div className="modal-body"><p>Crie uma banca para registrar seus bilhetes.</p>
       <Link href="/settings" className="button primary" onClick={onClose}>Criar banca</Link></div> :
-      <form onSubmit={save} className="modal-body form-stack">
+      <form onSubmit={save} className="modal-body form-stack bet-editor">
         {mode === "print" && <p className="notice">Revise os dados extraídos da imagem antes de salvar.</p>}
         <label>Jogo ou título do bilhete<input value={draft.match_title} onChange={(event) => {
           const title = event.target.value;
