@@ -119,7 +119,7 @@ export async function searchSerperScores(homeTeam, awayTeam, sport, signal, broa
   const sportEnglish = englishSports.get(sportCode ?? normalize(sport)) ?? sportCode ?? sport;
   const [home, away] = [homeTeam, awayTeam].map((name) => cleanClubName(name).replaceAll('"', ""));
   const q = broad ? home + " vs " + away + " " + sportEnglish + " result" :
-    '"' + home + '" "' + away + '" flashscore OR sofascore OR score';
+    '"' + home + '" "' + away + '" ("final" OR "FT" OR "score" OR "placar" OR "flashscore")';
 
   try {
     const response = await request("https://google.serper.dev/search", signal, {

@@ -80,7 +80,7 @@ export async function checkResults({
     const input = { homeTeam, awayTeam, sport, date: time, market, pick, odd: odds };
     const matchHash = createHash("sha256").update(JSON.stringify([homeTeam, awayTeam, sport, time])).digest("hex");
     const searchProvider = process.env.SERPER_API_KEY?.trim() ? "serper" : "espn";
-    const evidence = await cache("web-score:v4:" + searchProvider + ":" + matchHash,
+    const evidence = await cache("web-score:v5:" + searchProvider + ":" + matchHash,
       (sources) => sources.some((source) => source.state === "final") ? 3600 : 285,
       () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards), signal);
     if (signal.aborted) return { reason: "limite_execucao" };
@@ -90,7 +90,7 @@ export async function checkResults({
     async function grade(sources) {
       if (!sources.length) return { value: null };
       const hash = createHash("sha256").update(JSON.stringify([input, sources])).digest("hex");
-      return cache("gemini-web-grade:v4:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
+      return cache("gemini-web-grade:v5:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
         () => gradeWebResult(input, sources, key, signal, now), signal);
     }
 

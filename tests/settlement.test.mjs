@@ -107,8 +107,8 @@ test("looks up web scores before Gemini and only settles with matching final evi
     }
   });
 
-  const now = new Date("2026-12-06T05:00:00Z");
-  const matchDate = "2026-12-05T23:50:00Z";
+  const now = new Date("2026-12-06T15:00:00Z");
+  const matchDate = "2026-12-06T10:00:00Z";
   const ticket = (id, title, owner = "user-A") => ({
     id, user_id: owner, updated_at: "2026-12-04T15:00:00Z", status: "pendente", bet_type: "simples",
     sport: "Hóquei", match_date: matchDate, match_title: title, stake: 20, odds: 2.5, potential_return: 50,
@@ -143,7 +143,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
     const payload = options?.body && JSON.parse(options.body);
     if (url.hostname === "site.api.espn.com") {
       assert.equal(url.pathname, "/apis/site/v2/sports/hockey/nhl/scoreboard");
-      assert.equal(url.searchParams.get("dates"), "20261204-20261206");
+      assert.equal(url.searchParams.get("dates"), "20261205-20261207");
       const event = (home, away, live) => ({
         name: home + " vs " + away, date: matchDate,
         competitions: [{
@@ -163,36 +163,36 @@ test("looks up web scores before Gemini and only settles with matching final evi
       assert.equal(payload.num, 8);
       const query = payload.q;
       webSearches.push(query);
-      const primary = /^"([^"]+)" "([^"]+)" flashscore OR sofascore OR score$/.exec(query);
+      const primary = /^"([^"]+)" "([^"]+)" \("final" OR "FT" OR "score" OR "placar" OR "flashscore"\)$/.exec(query);
       const queryTeams = primary ?? /^(.*?) vs (.*?) (?:ice hockey|tennis) result$/.exec(query);
       assert.ok(queryTeams, query);
       const [, homeTeam, awayTeam] = queryTeams;
       if (homeTeam === "No games") return Response.json({ organic: [] });
       const result = { title: homeTeam + " vs " + awayTeam, link: "https://league.example/results",
-        snippet: "Dec 5, 2026 — Final: 3-2" };
+        snippet: "Dec 6, 2026 — Final: 3-2" };
       if (!primary) {
         if (homeTeam === "Tambov") return Response.json({ organic: [{
-          ...result, link: "https://www.flashscore.com/game", snippet: "Dec 5, 2026",
+          ...result, link: "https://www.flashscore.com/game", snippet: "Dec 6, 2026",
           richSnippet: { top: { extensions: ["Tambov 3:2 Buran Voronezh"] } },
           attributes: { competition: "VHL" },
           sitelinks: [{ title: "Match summary", link: "https://www.flashscore.com/game/summary" }],
         }] });
-        if (homeTeam === "Mike") return Response.json({ organic: [{ ...result, snippet: "Dec 5, 2025 — Final: 3-2" }] });
+        if (homeTeam === "Mike") return Response.json({ organic: [{ ...result, snippet: "Dec 6, 2025 — Final: 3-2" }] });
         return Response.json({ organic: [] });
       }
       if (homeTeam === "Mike") return Response.json({
         organic: ["results", "calendar", "news"].map((path) => ({
-          ...result, link: "https://league.example/" + path, snippet: "Dec 5, 2026 — Partida em andamento",
+          ...result, link: "https://league.example/" + path, snippet: "Dec 6, 2026 — Partida em andamento",
         })),
       });
       if (homeTeam === "India") {
         return Response.json({ answerBox: { title: result.title, link: result.link, answer: result.snippet } });
       }
       if (homeTeam === "Tambov") {
-        const preview = { ...result, snippet: "Dec 5, 2026 — Prévia do jogo" };
+        const preview = { ...result, snippet: "Dec 6, 2026 — Prévia do jogo" };
         return Response.json({
           organic: [preview], answerBox: { title: preview.title, answer: preview.snippet },
-          sportsResults: { games: [{ title: preview.title, date: "2026-12-05", status: "Scheduled" }] },
+          sportsResults: { games: [{ title: preview.title, date: "2026-12-06", status: "Scheduled" }] },
         });
       }
       return Response.json({ organic: [result] });
@@ -203,6 +203,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
       assert.equal(payload.tools, undefined);
       assert.equal(payload.generationConfig?.responseMimeType, undefined);
       assert.equal(payload.generationConfig?.responseSchema, undefined);
+      assert.equal(payload.systemInstruction.parts[0].text.split("\n")[0], "Data/hora atual (UTC): 2026-12-06T15:00:00.000Z");
       const { selection, sources } = JSON.parse(payload.contents[0].parts[0].text);
       searches.push(selection);
       const { homeTeam } = selection;
@@ -217,7 +218,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
         assert.equal(sources[0].score, "3-2");
       } else {
         assert.equal(sources[0].url, "https://league.example/results");
-        assert.match(sources[0].snippet, /^Dec 5, 2026 — /);
+        assert.match(sources[0].snippet, /^Dec 6, 2026 — /);
         assert.equal(sources[0].kind, homeTeam === "India" ? "answerBox" : "organic");
         if (homeTeam === "HC Tambov") {
           assert.equal(sources[1].kind, "answerBox");
@@ -251,7 +252,7 @@ test("looks up web scores before Gemini and only settles with matching final evi
     if (url.pathname.endsWith("/rpc/claim_sports_result")) {
       const prior = cache.get(payload.result_key);
       if (prior) return Response.json({ load: false, payload: prior });
-      return Response.json({ load: true, lease: "2026-12-06T05:01:00Z" });
+      return Response.json({ load: true, lease: "2026-12-06T15:01:00Z" });
     }
     if (url.pathname.endsWith("/sports_result_cache")) {
       cache.set(url.searchParams.get("cache_key").slice(3), payload.payload);
@@ -305,11 +306,11 @@ test("looks up web scores before Gemini and only settles with matching final evi
   assert.equal(searches.length, 8);
   assert.equal(searches.filter(({ homeTeam }) => homeTeam === "Mike").length, 2);
   assert.deepEqual(webSearches.filter((query) => query.includes("Tambov")), [
-    '"Tambov" "Buran Voronezh" flashscore OR sofascore OR score',
+    '"Tambov" "Buran Voronezh" ("final" OR "FT" OR "score" OR "placar" OR "flashscore")',
     "Tambov vs Buran Voronezh ice hockey result",
   ]);
   assert.deepEqual(webSearches.filter((query) => query.includes("Mike")), [
-    '"Mike" "November" flashscore OR sofascore OR score',
+    '"Mike" "November" ("final" OR "FT" OR "score" OR "placar" OR "flashscore")',
     "Mike vs November ice hockey result",
   ]);
   assert.equal(webSearches.some((query) => query.startsWith("Echo")), false);
