@@ -1,6 +1,7 @@
 import { shiftDay } from "../../utils/analytics.js";
 import { normalize } from "../../utils/format.js";
 import { providerFor } from "./providers.js";
+import { matchPageUrl } from "./matchPage.js";
 
 const espnLeagues = new Map([
   ["football", "soccer/all"],
@@ -21,6 +22,7 @@ const englishSports = new Map([
 const finalLabel = /(?:\b(?:final(?:izado|izada)?|finished|full[ -]?time|FT|encerrad[oa]|terminad[oa])\b|(?<!\p{L})(?:заверш[её]н[ао]?|окончен[ао]?)(?!\p{L}))/iu;
 const nonFinalLabel = /\b(?:live(?!\s+scores?\b)|[123](?:st|nd|rd)\s+period|HT|in progress|scheduled|postponed|cancelled|canceled|suspended|ao vivo|em andamento|agendad[oa]|adiad[oa])\b/i;
 const scorePattern = /\b(\d{1,3})\s*[-–—:]\s*(\d{1,3})\b/g;
+const calendarDate = /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(?:de\s+)?[\p{L}.]+\s+(?:de\s+)?\d{4}|[\p{L}.]+\s+\d{1,2},?\s+\d{4})\b/iu;
 const dateFormatters = ["en-US", "en-GB", "pt-BR", "ru-RU"].flatMap((locale) =>
   ["short", "long"].map((month) => new Intl.DateTimeFormat(locale, {
     day: "numeric", month, year: "numeric", timeZone: "UTC",
@@ -162,52 +164,107 @@ function isScoreSite(url) {
   }
 }
 
-export function confirmsWebScore(source, { homeTeam, awayTeam, date }, score, now = new Date()) {
-  if (source?.source === "ESPN") return source.state === "final" && source.score === score;
-  if (source?.source !== "Serper") return false;
-  const teams = [homeTeam, awayTeam].map((name) => normalizeWords(cleanClubName(name)));
-  const day = new Date(date);
-  const iso = day.toISOString().slice(0, 10);
+function namesFor({ homeTeam, awayTeam }) {
+  return [homeTeam, awayTeam].map((name) => normalizeWords(cleanClubName(name)));
+}
+
+function includesTeams(text, teams) {
+  const words = " " + normalizeWords(text) + " ";
+  return teams.every((team) => team && words.includes(" " + team + " "));
+}
+
+function resultFields(entry) {
+  return [entry.title, entry.snippet, entry.richSnippet, entry.attributes].filter(Boolean);
+}
+
+function dateVariants(iso) {
+  const day = new Date(iso);
   const [year, month, dayOfMonth] = iso.split("-");
   const dates = [iso, dayOfMonth + "." + month + "." + year,
     ...dateFormatters.map((formatter) => formatter.format(day).replace(/\s+г\.$/u, ""))];
   if (Number(dayOfMonth) > 12 || dayOfMonth === month) {
     dates.push(dayOfMonth + "/" + month + "/" + year, month + "/" + dayOfMonth + "/" + year);
   }
-  return [source, ...(source.sitelinks ?? [])].some((entry) => {
-    const fields = [entry.title, entry.snippet, entry.richSnippet, entry.attributes].filter(Boolean);
+  return dates;
+}
+
+function matchDateVariants(date) {
+  const iso = new Date(date).toISOString().slice(0, 10);
+  return [iso, shiftDay(iso, -1), shiftDay(iso, 1)].flatMap(dateVariants);
+}
+
+function mentionsDate(text, dates) {
+  const words = normalizeParticipant(text);
+  return dates.some((value) => words.includes(normalizeParticipant(value)));
+}
+
+function verifiedScores(source, match, now) {
+  if (source?.source === "ESPN") return source.state === "final" && source.score ? [source.score] : [];
+  if (source?.source !== "Serper") return [];
+  const teams = namesFor(match);
+  const day = new Date(match.date);
+  const dates = matchDateVariants(match.date);
+  const entries = [source, ...(source.sitelinks ?? [])].map((entry) => ({
+    url: entry.url ?? source.url, fields: resultFields(entry), samePageDate: false,
+  }));
+  if (source.matchPage) {
+    const fields = Object.values(source.matchPage).map((text) => text.replace(/\bscores?\s*(?:&|and)\s*predictions?\b/gi, "score"));
+    const samePageDate = !calendarDate.test(fields.join(" ")) && mentionsDate(resultFields(source).join(" "), dates);
+    entries.unshift({ url: source.url, fields, samePageDate });
+  }
+
+  return entries.flatMap(({ url, fields, samePageDate }) => {
     const text = fields.join(" ");
-    const words = normalizeParticipant(text);
-    const teamText = " " + normalizeWords(text) + " ";
-    if (!teams.every((team) => team && teamText.includes(" " + team + " ")) ||
-        !dates.some((value) => words.includes(normalizeParticipant(value))) ||
-        nonFinalLabel.test(text) || /\b(?:predictions?|progn[oó]stico|upcoming|pr[eé]via)\b/i.test(text)) return false;
+    if (!includesTeams(text, teams) || !(mentionsDate(text, dates) || samePageDate) ||
+        nonFinalLabel.test(text) || /\b(?:predictions?|progn[oó]stico|upcoming|pr[eé]via)\b/i.test(text)) return [];
 
     const scores = text.replace(/\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})\b/g, "");
     const explicitFinal = finalLabel.test(scores);
-    if (!explicitFinal && !(day < now && isScoreSite(entry.url ?? source.url))) return false;
+    if (!explicitFinal && !(day < now && isScoreSite(url))) return [];
 
     const matches = [...scores.matchAll(scorePattern)];
-    return matches.some((match) => {
+    const uniqueScores = new Set(matches.map(([, first, second]) => first + "-" + second));
+    return matches.flatMap((match) => {
       const [value, first, second] = match;
-      if (first + "-" + second !== score) return false;
       const offset = match.index;
       const before = scores.slice(0, offset);
       const after = scores.slice(offset + value.length);
       const beforeWords = " " + normalizeWords(before);
       const afterWords = normalizeWords(after) + " ";
-      const betweenTeams = teams.some((team, index) =>
+      const order = teams.findIndex((team, index) =>
         beforeWords.endsWith(" " + team) && afterWords.startsWith(teams[1 - index] + " "));
+      const betweenTeams = order >= 0;
       const ambiguousClock = value.includes(":") && second.length === 2 && Number(first) < 24 && Number(second) < 60;
       const labelledScore = /\b(?:final|score|placar|result(?:ado)?)["'\s:=]*$/i.test(before);
-      if (ambiguousClock && !betweenTeams && !labelledScore) return false;
-      if (explicitFinal || betweenTeams) return true;
-      if (matches.length !== 1) return false;
-      return labelledScore || fields.some((field) => {
+      if (ambiguousClock && !betweenTeams && !labelledScore) return [];
+      if (betweenTeams) return [order === 0 ? first + "-" + second : second + "-" + first];
+      if (explicitFinal) return [first + "-" + second];
+      if (uniqueScores.size !== 1) return [];
+      const standalone = fields.some((field) => {
         const content = dates.reduce((value, dateText) => value.replace(" " + normalizeWords(dateText) + " ", " "),
           " " + normalizeWords(field) + " ");
         return content.trim() === normalizeWords(value);
       });
+      return labelledScore || standalone ? [first + "-" + second] : [];
     });
   });
+}
+
+export function confirmsWebScore(source, match, score, now = new Date()) {
+  return verifiedScores(source, match, now).includes(score);
+}
+
+export function firstMatchPage(sources, match, now) {
+  if (sources.some((source) => verifiedScores(source, match, now).length)) return null;
+  const teams = namesFor(match);
+  const dates = matchDateVariants(match.date);
+  for (const [index, source] of sources.entries()) {
+    if (source.kind !== "organic") continue;
+    const url = matchPageUrl(source.url);
+    const text = resultFields(source).join(" ");
+    if (url && (!calendarDate.test(text) || mentionsDate(text, dates)) && includesTeams(text + " " + url.pathname, teams)) {
+      return { index, url: url.href };
+    }
+  }
+  return null;
 }

@@ -5,7 +5,8 @@ import { createResultCache } from "./resultCache.js";
 import { providerFor } from "./providers.js";
 import { ticketOutcome } from "./grading.js";
 import { gradeWebResult, groundedStatuses } from "./groundedResult.js";
-import { normalizeParticipant, searchMatchScoreWeb, searchSerperScores } from "./webScore.js";
+import { firstMatchPage, normalizeParticipant, searchMatchScoreWeb, searchSerperScores } from "./webScore.js";
+import { fetchMatchPageMetadata } from "./matchPage.js";
 
 export function settlementClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -64,6 +65,7 @@ export async function checkResults({
   const tickets = await pendingTickets(db, userId, signal);
   const cache = createResultCache(cacheDb);
   const scoreboards = new Map();
+  const selectedPages = new Map();
   const summary = emptySummary(tickets);
 
   async function resolveWithWebScore(selection) {
@@ -89,9 +91,21 @@ export async function checkResults({
 
     async function grade(sources) {
       if (!sources.length) return { value: null };
-      const hash = createHash("sha256").update(JSON.stringify([input, sources])).digest("hex");
-      return cache("gemini-web-grade:v5:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
-        () => gradeWebResult(input, sources, key, signal, now), signal);
+      let evidence = sources;
+      const page = firstMatchPage(sources, input, now);
+      if (page && (!selectedPages.has(matchHash) || selectedPages.get(matchHash) === page.url)) {
+        selectedPages.set(matchHash, page.url);
+        const pageHash = createHash("sha256").update(page.url).digest("hex");
+        const metadata = await cache("match-page-meta:v1:" + pageHash, 120,
+          () => fetchMatchPageMetadata(page.url, signal), signal);
+        if (signal.aborted) return { error: "limite_execucao" };
+        if (metadata.value) {
+          evidence = sources.map((source, index) => index === page.index ? { ...source, matchPage: metadata.value } : source);
+        }
+      }
+      const hash = createHash("sha256").update(JSON.stringify([input, evidence])).digest("hex");
+      return cache("gemini-web-grade:v6:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
+        () => gradeWebResult(input, evidence, key, signal, now), signal);
     }
 
     const sources = evidence.value ?? [];
