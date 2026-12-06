@@ -20,7 +20,7 @@ export function createResultCache(db) {
       if (error.resultDetail) payload.detail = error.resultDetail;
     }
     const successSeconds = typeof seconds === "function" && !payload.error ? seconds(payload.value) : seconds;
-    const duration = payload.error === "data_fora_do_plano" ? 3600 : payload.error ? 300 : successSeconds;
+    const duration = payload.error ? 300 : successSeconds;
     const expiration = new Date(Date.now() + 1000 * duration).toISOString();
     const save = await db.from("sports_result_cache").update({ payload, expires_at: expiration })
       .eq("cache_key", key).eq("expires_at", claim.data.lease).abortSignal(signal);

@@ -31,21 +31,17 @@ Ao abrir o **Dashboard** ou o **Histórico**, a sessão dispara a conferência e
 
 O endpoint `POST /api/settle-bets` verifica as apostas pendentes da sessão. Um agendador externo também pode chamar o endpoint enviando `x-cron-secret` com o valor de `CRON_SECRET` para verificar todos os usuários. Mantenha esse valor apenas no servidor e no agendador. O GitHub Actions usa o mesmo módulo diretamente, sem precisar chamar a rota.
 
-O campo Esporte da aposta deve identificar a modalidade. Preencha as partidas no formato Time A x Time B e informe a data e a hora de cada seleção nas múltiplas. A consulta usa a data central e os dias vizinhos em UTC para localizar uma partida inequívoca pelos participantes e horário. A tolerância é de três horas, ou oito horas no MMA por causa dos horários de card. O Gemini 3.5 Flash-Lite recebe os placares finais e as seleções. O cálculo local prevalece quando o placar e a linha permitem determinar o resultado com exatidão. Linhas asiáticas de quarto de ponto são divididas nas linhas adjacentes. Em múltiplas, pernas anuladas têm fator 1, uma perda total derruba o bilhete e meias liquidações alteram o retorno bruto. O ajuste automático depende de odds individuais que reproduzam o retorno original. Um cash out é reconhecido pelo comprovante do valor recebido no print ou registrado manualmente.
+Preencha o esporte, os participantes no formato Time A x Time B e a data e hora de cada seleção. A conferência usa `GEMINI_API_KEY` para buscar diretamente o placar oficial com Google Search. O Gemini recebe os participantes, a modalidade, a data, o mercado, o palpite e a odd. A liquidação exige a confirmação do encerramento e uma fonte citada para o placar final. Partidas em andamento, adiadas, canceladas, suspensas ou sem dados conclusivos ficam pendentes. [Grounding com Google Search](https://ai.google.dev/gemini-api/docs/google-search)
 
-A API-Sports atende futebol, hóquei, basquete, vôlei, handebol, beisebol, MMA e rugby. Para tênis, configure `API_TENNIS_KEY` da [API Tennis](https://api-tennis.com/documentation). O plano gratuito da API-Sports pode restringir as datas disponíveis. Partidas oficialmente canceladas ou adiadas são anuladas pela regra do RodasFlow. Jogos em andamento, suspensos, sem dados conclusivos ou com mercado ambíguo seguem pendentes.
-
-Sem a chave do provedor da modalidade ou sem uma partida correspondente, a conferência usa `GEMINI_API_KEY` para buscar o placar oficial com Google Search. Esse caminho só aceita uma liquidação quando a resposta confirma o encerramento e cita uma fonte para o placar final. [Grounding com Google Search](https://ai.google.dev/gemini-api/docs/google-search)
+Linhas asiáticas de quarto de ponto são divididas nas linhas adjacentes. Em múltiplas, pernas anuladas têm fator 1, uma perda total derruba o bilhete e meias liquidações alteram o retorno bruto. O ajuste automático depende de odds individuais que reproduzam o retorno original. Um cash out é reconhecido pelo comprovante do valor recebido no print ou registrado manualmente.
 
 ## GitHub Actions
 
 Coloque o conteúdo da pasta do projeto na raiz do repositório para o GitHub encontrar [.github/workflows/settle-bets.yml](.github/workflows/settle-bets.yml). Na branch padrão, o workflow é agendado aos 5 e 35 minutos de cada hora. O GitHub pode atrasar a execução. O workflow continua com as abas fechadas. A hospedagem na Vercel Hobby usa o GitHub Actions para as verificações em segundo plano.
 
-Em **Settings → Secrets and variables → Actions**, configure `NEXT_PUBLIC_SUPABASE_URL` em **Variables**. Em **Secrets**, configure `SUPABASE_SERVICE_ROLE_KEY` e `GEMINI_API_KEY`. Inclua `API_SPORTS_KEY` ou `API_TENNIS_KEY` para consultar diretamente os respectivos provedores.
+Em **Settings → Secrets and variables → Actions**, configure `NEXT_PUBLIC_SUPABASE_URL` em **Variables**. Em **Secrets**, configure `SUPABASE_SERVICE_ROLE_KEY` e `GEMINI_API_KEY`.
 
-Para testar a classificação sem alterar as apostas, execute `npm run settle -- --dry-run` ou dispare o workflow manualmente com a opção de simulação. A simulação pode consultar os provedores e atualizar o cache.
+Para testar a classificação sem alterar as apostas, execute `npm run settle -- --dry-run` ou dispare o workflow manualmente com a opção de simulação. A simulação pode consultar o Gemini e atualizar o cache.
 
 - [Limites de cron na Vercel](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
 - [Agendamento no GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onschedule)
-- [Catálogo da API-Sports](https://api-sports.io/)
-- [Documentação do API-Football](https://www.api-football.com/documentation-v3)

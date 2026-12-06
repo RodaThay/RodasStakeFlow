@@ -44,20 +44,16 @@ test("preserves explicit payouts and rejects inconsistent or unverifiable settle
   assert.equal(ticketOutcome(bet, [football, basketball], ["ganha", "pendente"]), null);
 });
 
-test("settles provider and grounded results while protecting live games and concurrent edits", async (t) => {
+test("settles directly with Gemini Search and reports genuine Gemini errors", async (t) => {
   const geminiLogs = t.mock.method(console, "log", () => {});
   const geminiErrorLogs = t.mock.method(console, "error", () => {});
-  const previousFetch = globalThis.fetch;
   const previousEnv = {
     API_SPORTS_KEY: process.env.API_SPORTS_KEY,
-    API_TENNIS_KEY: process.env.API_TENNIS_KEY,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   };
   process.env.API_SPORTS_KEY = "sports-test";
-  delete process.env.API_TENNIS_KEY;
   process.env.GEMINI_API_KEY = "gemini-test";
   t.after(() => {
-    globalThis.fetch = previousFetch;
     for (const [key, value] of Object.entries(previousEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -66,93 +62,67 @@ test("settles provider and grounded results while protecting live games and conc
 
   const now = new Date("2026-12-06T05:00:00Z");
   const matchDate = "2026-12-05T23:50:00Z";
-  const ticket = (id, sport, title, owner = "user-A") => ({
+  const ticket = (id, title, owner = "user-A") => ({
     id, user_id: owner, updated_at: "2026-12-04T15:00:00Z", status: "pendente", bet_type: "simples",
-    sport, match_date: matchDate, match_title: title, stake: 20, potential_return: 50,
+    sport: "Hóquei", match_date: matchDate, match_title: title, stake: 20, odds: 2.5, potential_return: 50,
     selections: [{ mercado: "Vencedor", palpite: "Mandante", odd: null }],
   });
-  const bets = [ticket("won", "Hóquei", "Alpha x Bravo"), ticket("live", "Hóquei", "Charlie x Delta"),
-    ticket("conflict", "Hóquei", "Echo x Foxtrot"), ticket("private", "Hóquei", "Alpha x Bravo", "user-B")];
+  const bets = [
+    ticket("won", "HC Tambov x Buran Voronezh"),
+    ticket("live", "Charlie x Delta"),
+    ticket("conflict", "Echo x Foxtrot"),
+    ticket("private", "Alpha x Bravo", "user-B"),
+    { ...ticket("future", "Alpha x Bravo"), match_date: "2026-12-07T00:00:00Z" },
+    ticket("unconfirmed", "Mike x November"),
+    {
+      ...ticket("mixed", "Múltipla"), bet_type: "multipla", potential_return: 100,
+      selections: [
+        { partida: "India x Juliet", data_hora: matchDate, esporte: "Tênis", mercado: "Total de games", palpite: "Mais de 22.75", odd: 2 },
+        { partida: "HC Tambov x Buran Voronezh", data_hora: matchDate, mercado: "Vencedor", palpite: "Mandante", odd: 2.5 },
+      ],
+    },
+    ticket("quota", "Sierra x Tango"),
+    ticket("invalid-json", "Quebec x Romeo"),
+  ];
   const updates = [];
-  const fixtureDays = [];
   const cache = new Map();
   const searches = [];
-  let modelCalls = 0;
-  let fixturesFail = false;
 
-  function game(id, names, status) {
-    return {
-      id, date: "2026-12-06T00:10:00Z", status: { short: status }, scores: { home: 3, away: 2 },
-      periods: { overtime: "1-0" }, teams: { home: { name: names[0] }, away: { name: names[1] } },
-    };
-  }
-
-  globalThis.fetch = async (input, options) => {
+  const fetchMock = t.mock.method(globalThis, "fetch", async (input, options) => {
     const url = new URL(input);
     const method = options?.method ?? "GET";
     const payload = options?.body && JSON.parse(options.body);
-    if (url.hostname === "v1.hockey.api-sports.io") {
-      const day = url.searchParams.get("date");
-      fixtureDays.push(day);
-      if (fixturesFail) {
-        if (day === "2026-12-05") {
-          return Response.json({ response: [], errors: { plan: "Data fora da cobertura do plano" } });
-        }
-        if (day === "2026-12-04") {
-          return Response.json({ response: [game(4, ["HC Tambov", "Buran Voronezh"], "FT")], error: "Unauthorized" });
-        }
-        return new Response(null, { status: 503 });
-      }
-      const rows = day === "2026-12-06" ? [
-        game(1, ["Alpha", "Bravo"], "AOT"),
-        game(2, ["Charlie", "Delta"], "P3"),
-        game(3, ["Echo", "Foxtrot"], "FT"),
-      ] : [];
-      return Response.json({ response: rows, errors: [] });
-    }
     if (url.hostname === "generativelanguage.googleapis.com") {
-      if (payload.tools) {
-        assert.match(url.pathname, /gemini-2\.5-flash:generateContent$/);
-        assert.equal(options.headers["x-goog-api-key"], "gemini-test");
-        assert.deepEqual(payload.tools, [{ googleSearch: {} }]);
-        assert.equal(payload.generationConfig?.responseMimeType, undefined);
-        assert.equal(payload.generationConfig?.responseSchema, undefined);
-        const selection = JSON.parse(payload.contents[0].parts[0].text);
-        searches.push(selection);
-        const [first] = selection.names;
-        if (first === "Sierra") {
-          return Response.json({ error: { status: "RESOURCE_EXHAUSTED", message: "Quota exceeded for key gemini-test." } }, { status: 429 });
-        }
-        const status = {
-          India: "half_won", Kilo: "pending", Mike: "won", Oscar: "won", Quebec: "won",
-          "HC Tambov": "won",
-        }[first];
-        assert.ok(status, first);
-        const score = status === "pending" ? "" : "3-2";
-        const reason = {
-          Kilo: "O jogo está em andamento.",
-          Oscar: "Parcial: 3-2. O jogo ainda está em andamento.",
-        }[first] ?? "Final: 3-2. A linha foi confirmada.";
-        const candidate = { finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ status, score, reason }) }] } };
-        if (first === "Quebec") candidate.content.parts[0].text = '{"status":"won",}';
-        if (first === "HC Tambov") {
-          const part = candidate.content.parts[0];
-          part.text = "Resultado encontrado:\n```json\n" + part.text + "\n```";
-        }
-        if (first !== "Mike") {
-          candidate.groundingMetadata = {
-            groundingChunks: [{ web: { uri: "https://league.example/results" } }],
-            groundingSupports: [{ segment: { text: reason }, groundingChunkIndices: [0] }],
-          };
-        }
-        return Response.json({ candidates: [candidate] });
+      assert.match(url.pathname, /gemini-2\.5-flash:generateContent$/);
+      assert.equal(options.headers["x-goog-api-key"], "gemini-test");
+      assert.deepEqual(payload.tools, [{ googleSearch: {} }]);
+      assert.equal(payload.generationConfig?.responseMimeType, undefined);
+      assert.equal(payload.generationConfig?.responseSchema, undefined);
+      const selection = JSON.parse(payload.contents[0].parts[0].text);
+      searches.push(selection);
+      const { homeTeam } = selection;
+      if (homeTeam === "Sierra") {
+        return Response.json({ error: {
+          status: "RESOURCE_EXHAUSTED", message: "Quota exceeded for key gemini-test.",
+        } }, { status: 429 });
       }
-      assert.match(url.pathname, /gemini-3\.5-flash-lite/);
-      modelCalls++;
-      const [leg] = JSON.parse(payload.contents[0].parts[0].text);
-      assert.equal(leg.result.data.periods.overtime, "1-0");
-      return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: '{"outcomes":[{"selection_index":1,"status":"ganha"}]}' }] } }] });
+
+      const status = { Charlie: "pending", India: "half_won" }[homeTeam] ?? "won";
+      const score = status === "pending" ? "" : "3-2";
+      const reason = status === "pending" ? "Ao vivo: O jogo está em andamento." : "Final: 3-2. A linha foi confirmada.";
+      const part = { text: JSON.stringify({ status, score, reason }) };
+      if (homeTeam === "Quebec") part.text = '{"status":"won",}';
+      if (homeTeam === "HC Tambov") part.text = "Resultado encontrado:\n```json\n" + part.text + "\n```";
+      const candidate = { finishReason: "STOP", content: { parts: [part] } };
+      if (homeTeam !== "Mike") {
+        candidate.groundingMetadata = {
+          groundingChunks: [{ web: { uri: "https://league.example/results" } }],
+          groundingSupports: [{ segment: { text: reason }, groundingChunkIndices: [0] }],
+        };
+      }
+      return Response.json({ candidates: [candidate] });
     }
+    assert.equal(url.hostname, "supabase.example");
     if (url.pathname.endsWith("/rpc/claim_sports_result")) {
       const prior = cache.get(payload.result_key);
       if (prior) return Response.json({ load: false, payload: prior });
@@ -163,106 +133,62 @@ test("settles provider and grounded results while protecting live games and conc
       return new Response(null, { status: 204 });
     }
     if (url.pathname.endsWith("/bets")) {
-      if (method === "GET") {
-        assert.equal(url.searchParams.get("user_id"), "eq.user-A");
-        return Response.json(bets.filter((bet) => bet.user_id === "user-A"));
-      }
-      const id = url.searchParams.get("id").slice(3);
-      assert.equal(url.searchParams.get("updated_at"), "eq.2026-12-04T15:00:00Z");
       assert.equal(url.searchParams.get("status"), "eq.pendente");
       assert.equal(url.searchParams.get("user_id"), "eq.user-A");
+      if (method === "GET") return Response.json(bets.filter((bet) => bet.user_id === "user-A"));
+      const id = url.searchParams.get("id").slice(3);
+      assert.equal(url.searchParams.get("updated_at"), "eq.2026-12-04T15:00:00Z");
       if (id === "conflict") return Response.json([]);
       updates.push({ id, ...payload });
       return Response.json([{ id }]);
     }
     assert.fail("Unexpected endpoint " + url.pathname);
-  };
+  });
 
   const db = createClient("https://supabase.example", "test", { auth: { persistSession: false, autoRefreshToken: false } });
   const simulation = await checkResults({ db, userId: "user-A", now, dryRun: true });
-  assert.equal(simulation.checked, 3);
-  assert.equal(simulation.green, 2);
-  assert.equal(updates.length, 0);
-
-  const result = await checkResults({ db, userId: "user-A", now });
-  assert.equal(result.checked, 3);
-  assert.equal(result.green, 1);
-  assert.equal(result.live[0].id, "live");
-  assert.equal(result.pending.find((bet) => bet.id === "conflict").reason, "registro_alterado");
-  assert.deepEqual(updates, [{ id: "won", status: "ganha", payout_override: null }]);
-  assert.equal(modelCalls, 2);
-  assert.deepEqual(fixtureDays.sort(), ["2026-12-04", "2026-12-05", "2026-12-06"]);
-
-  const mixed = {
-    ...ticket("mixed", "Hóquei", "Múltipla"), bet_type: "multipla", potential_return: 100,
-    selections: [
-      { partida: "India x Juliet", data_hora: matchDate, esporte: "Tênis", mercado: "Total de games", palpite: "Mais de 22.75", odd: 2 },
-      { partida: "Alpha x Bravo", data_hora: matchDate, mercado: "Vencedor", palpite: "Mandante", odd: 2.5 },
-    ],
-  };
-  bets.splice(0, bets.length, mixed,
-    ticket("missing-match", "Hóquei", "Mike x November"),
-    ticket("live-search", "Críquete", "Kilo x Lima"),
-    ticket("nonfinal-search", "Hóquei", "Oscar x Papa"),
-    ticket("invalid-json", "Hóquei", "Quebec x Romeo"));
-
-  const fallback = await checkResults({ db, userId: "user-A", now });
-  assert.equal(fallback.settled, 1);
-  assert.equal(fallback.halfWon, 1);
-  assert.deepEqual(updates.at(-1), { id: "mixed", status: "meia_ganha", payout_override: 75 });
-  assert.deepEqual(fallback.pending.map(({ reason }) => reason),
-    [...Array(3).fill("resultado_final_nao_confirmado"), "erro_gemini"]);
-  assert.match(fallback.pending.at(-1).detail, /^Gemini fallback falhou: O objeto JSON retornado é inválido\. .+/);
-  assert.equal(searches.length, 5);
-  assert.deepEqual(searches.find(({ sport }) => sport === "Tênis"), {
-    sport: "Tênis", names: ["India", "Juliet"], time: matchDate, market: "Total de games", pick: "Mais de 22.75",
-  });
-  assert.equal(modelCalls, 2);
+  assert.equal(simulation.checked, 8);
+  assert.equal(simulation.settled, 3);
+  assert.deepEqual(updates, []);
 
   delete process.env.API_SPORTS_KEY;
-  bets.splice(0, bets.length, ticket("no-sports-key", "Hóquei", "India x Juliet"));
-  const noKey = await checkResults({ db, userId: "user-A", now, dryRun: true });
-  assert.equal(noKey.halfWon, 1);
-  assert.equal(searches.length, 6);
-  assert.equal(fixtureDays.length, 3);
+  const report = await checkResults({ db, userId: "user-A", now });
+  assert.equal(report.settled, 2);
+  assert.equal(report.errors, 2);
+  assert.equal(report.halfWon, 1);
+  assert.deepEqual(updates.sort((a, b) => a.id.localeCompare(b.id)), [
+    { id: "mixed", status: "meia_ganha", payout_override: 75 },
+    { id: "won", status: "ganha", payout_override: null },
+  ]);
+  assert.equal(report.live[0].id, "live");
+  const pending = (id) => report.pending.find((bet) => bet.id === id);
+  assert.equal(pending("future").reason, "agendada");
+  assert.equal(pending("conflict").reason, "registro_alterado");
+  assert.equal(pending("unconfirmed").detail, "Gemini Search: jogo não encontrado ou sem placar final na web");
+  assert.equal(pending("quota").detail, "Gemini fallback falhou: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
+  assert.match(pending("invalid-json").detail, /^Gemini fallback falhou: O objeto JSON retornado é inválido\. .+/);
 
-  process.env.API_SPORTS_KEY = "sports-test";
-  fixturesFail = true;
-  for (const key of cache.keys()) {
-    if (key.startsWith("games:")) cache.delete(key);
-  }
-  bets.splice(0, bets.length,
-    ticket("plan", "Hóquei", "HC Tambov x Buran Voronezh"),
-    ticket("quota", "Hóquei", "Sierra x Tango"),
-    ticket("in-progress", "Hóquei", "Kilo x Lima"));
-  const outsidePlan = await checkResults({ db, userId: "user-A", now });
-  assert.equal(outsidePlan.settled, 1);
-  assert.equal(outsidePlan.errors, 1);
-  assert.deepEqual(updates.at(-1), { id: "plan", status: "ganha", payout_override: null });
-  assert.deepEqual(searches.find(({ names }) => names[0] === "HC Tambov"), {
-    sport: "Hóquei", names: ["HC Tambov", "Buran Voronezh"], time: matchDate,
-    market: "Vencedor", pick: "Mandante",
+  assert.deepEqual(searches.find(({ homeTeam }) => homeTeam === "HC Tambov"), {
+    homeTeam: "HC Tambov", awayTeam: "Buran Voronezh", sport: "Hóquei", date: matchDate,
+    market: "Vencedor", pick: "Mandante", odd: 2.5,
   });
-  const inProgress = outsidePlan.pending.find(({ id }) => id === "in-progress");
-  assert.equal(inProgress.reason, "resultado_final_nao_confirmado");
-  assert.equal(inProgress.detail, "Gemini Search: jogo não encontrado ou sem placar final na web");
-  const quota = outsidePlan.pending.find(({ id }) => id === "quota");
-  assert.equal(quota.reason, "erro_gemini");
-  assert.equal(quota.detail, "Gemini fallback falhou: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
+  assert.deepEqual(searches.find(({ homeTeam }) => homeTeam === "India"), {
+    homeTeam: "India", awayTeam: "Juliet", sport: "Tênis", date: matchDate,
+    market: "Total de games", pick: "Mais de 22.75", odd: 2,
+  });
+  assert.equal(searches.length, 7);
+  assert.ok(fetchMock.mock.calls.every(({ arguments: [input] }) =>
+    ["supabase.example", "generativelanguage.googleapis.com"].includes(new URL(input).hostname)));
   assert.ok(geminiLogs.mock.calls.some(({ arguments: [tag, raw] }) =>
     tag === "[Gemini Search] HTTP 200" && raw.includes("groundingMetadata")));
-  assert.ok(geminiLogs.mock.calls.some(({ arguments: [, raw] }) =>
-    JSON.parse(raw).candidates[0].content.parts[0].text === '{"status":"won",}'));
   assert.deepEqual(geminiErrorLogs.mock.calls.map(({ arguments: args }) => args), [[
     "[Gemini Search] HTTP 429",
     '{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for key [chave omitida]."}}',
   ]]);
-  assert.equal(searches.length, 9);
 
   delete process.env.GEMINI_API_KEY;
   const noGemini = await checkResults({ db, userId: "user-A", now });
   assert.equal(noGemini.settled, 0);
-  assert.equal(noGemini.pending[0].reason, "credencial_gemini_ausente");
   assert.equal(noGemini.pending[0].detail, "Gemini fallback falhou: GEMINI_API_KEY ausente no servidor.");
-  assert.equal(searches.length, 9);
+  assert.equal(searches.length, 7);
 });
