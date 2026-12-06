@@ -79,7 +79,7 @@ export async function checkResults({
     const [homeTeam, awayTeam] = names;
     const input = { homeTeam, awayTeam, sport, date: time, market, pick, odd: odds };
     const matchHash = createHash("sha256").update(JSON.stringify([homeTeam, awayTeam, sport, time])).digest("hex");
-    const evidence = await cache("web-score:v7:" + matchHash,
+    const evidence = await cache("web-score:v8:" + matchHash,
       ({ sources }) => sources.some((source) => source.state === "final" && source.source !== "Flashscore Mobile") ? 3600 : 120,
       () => searchMatchScoreWeb(homeTeam, awayTeam, sport, time, signal, scoreboards, now), signal);
     if (signal.aborted) return { reason: "limite_execucao" };
@@ -89,19 +89,19 @@ export async function checkResults({
     async function grade(sources) {
       if (!sources.length) return { value: null };
       const hash = createHash("sha256").update(JSON.stringify([input, sources])).digest("hex");
-      return cache("gemini-web-grade:v8:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
+      return cache("gemini-web-grade:v9:" + hash, (value) => value && value.status !== "pending" ? 3600 : 285,
         () => gradeWebResult(input, sources, key, signal, now), signal);
     }
 
     const { sources, diagnostics } = evidence.value;
     const unresolved = (reason, detail) => ({ reason, detail: [detail, ...diagnostics].filter(Boolean).join(" · ") || undefined });
-    const sofascore = sources.find((source) => source.source === "Sofascore");
-    if (sofascore && sofascore.state !== "final") {
-      const reason = { inprogress: "ao_vivo", notstarted: "agendada" }[sofascore.state] ?? "resultado_final_nao_confirmado";
-      const detail = sofascore.status ? "Sofascore: " + sofascore.status : undefined;
+    const liveScore = sources.find((source) => source.source === "LiveScore");
+    if (liveScore && liveScore.state !== "final") {
+      const reason = { inprogress: "ao_vivo", notstarted: "agendada" }[liveScore.state] ?? "resultado_final_nao_confirmado";
+      const detail = liveScore.status ? "LiveScore: " + liveScore.status : undefined;
       return { reason, detail };
     }
-    const hasDirectResult = sources.some((source) => ["Sofascore", "ESPN"].includes(source.source) &&
+    const hasDirectResult = sources.some((source) => ["LiveScore", "ESPN"].includes(source.source) &&
       (source.state === "live" || (source.state === "final" && source.score)));
     let search = await grade(sources);
     let searchError;
