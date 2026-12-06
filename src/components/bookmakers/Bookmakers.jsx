@@ -4,7 +4,8 @@ import { useState } from "react";
 import { Building2, Pencil, Plus } from "lucide-react";
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
-import { Empty, Modal, PageTitle, Select } from "@/components/ui/Controls";
+import { Empty, Modal, PageTitle } from "@/components/ui/Controls";
+import { CustomSelect } from "@/components/ui/CustomSelect";
 import { normalize } from "@/utils/format";
 import { amountWithUnits } from "@/utils/units";
 
@@ -48,9 +49,8 @@ function HouseEditor({ house, close }) {
         <small>Separe as variações do nome por vírgula ou linha.</small></label>
       <div className="form-grid">
         <label>Saldo inicial<input name="initial" type="number" min="0" max="999999999999.99" step="0.01" required defaultValue={house?.initial_balance ?? 0} /></label>
-        <label>Moeda<Select name="currency" defaultValue={house?.currency ?? currency}>
-          {["BRL", "USD", "EUR"].map((code) => <option key={code}>{code}</option>)}
-        </Select></label>
+        <CustomSelect label="Moeda" name="currency" defaultValue={house?.currency ?? currency}
+          options={["BRL", "USD", "EUR"].map((code) => ({ value: code, label: code }))} />
       </div>
       {error && <p className="notice error" role="alert">{error}</p>}
       <div className="modal-actions"><button className="button" type="button" onClick={close} disabled={busy}>Cancelar</button><button className="button primary" disabled={busy}>Salvar casa</button></div>

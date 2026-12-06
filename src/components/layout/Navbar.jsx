@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useBankroll } from "@/hooks/useBankroll";
 import { PERIODS } from "@/utils/analytics";
-import { Select } from "@/components/ui/Controls";
+import { CustomSelect } from "@/components/ui/CustomSelect";
 import { ThemeToggle } from "./ThemeToggle";
 import { BrandLogo } from "./BrandLogo";
 import { MobileNavigation } from "./Sidebar";
@@ -26,10 +26,8 @@ export function Navbar() {
       <strong>{titles[path]}</strong>
     </div>
     <div className="global-filters">
-      <Select icon={Wallet} aria-label="Banca" value={bankroll?.id ?? ""} onChange={(event) => selectBankroll(event.target.value)}>
-        {!bankrolls.length && <option value="">Sem banca</option>}
-        {bankrolls.map((bank) => <option key={bank.id} value={bank.id}>{bank.name}</option>)}
-      </Select>
+      <CustomSelect icon={Wallet} aria-label="Banca" value={bankroll?.id ?? ""} onValueChange={selectBankroll}
+        options={bankrolls.length ? bankrolls.map((bank) => ({ value: bank.id, label: bank.name })) : [{ value: "", label: "Sem banca" }]} />
       <div className="bank-actions header-bank-actions">
         <button className="button icon-button" type="button" aria-label="Criar nova banca" title="Criar nova banca" onClick={() => openBank("new")}><Plus size={17} /></button>
         <button className="button icon-button" type="button" aria-label="Editar banca atual" title="Editar banca atual" disabled={!bankroll}
@@ -37,9 +35,8 @@ export function Navbar() {
         <button className="button icon-button danger" type="button" aria-label="Apagar banca atual" title="Apagar banca atual" disabled={!bankroll}
           onClick={() => openBank("delete", bankroll)}><Trash2 size={17} /></button>
       </div>
-      <Select icon={CalendarDays} aria-label="Período" value={period} onChange={(event) => setPeriod(event.target.value)}>
-        {Object.entries(PERIODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </Select>
+      <CustomSelect icon={CalendarDays} aria-label="Período" value={period} onValueChange={setPeriod}
+        options={Object.entries(PERIODS).map(([value, label]) => ({ value, label }))} />
       <ThemeToggle />
     </div>
     {period === "custom" && <div className="custom-dates">

@@ -5,7 +5,8 @@ import { Check, ChevronDown, ListChecks, Download, Pencil, RefreshCw, Search, Ti
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
 import { TicketActions } from "@/components/layout/PageActions";
-import { Empty, PageTitle, Select } from "@/components/ui/Controls";
+import { Empty, PageTitle } from "@/components/ui/Controls";
+import { CustomSelect } from "@/components/ui/CustomSelect";
 import { summarize } from "@/utils/analytics";
 import { amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
 import { useBetStatus } from "@/hooks/useBetStatus";
@@ -183,10 +184,8 @@ export function History() {
     <div className="panel table-tools">
       <label className="search-field"><Search size={18} /><input type="search" aria-label="Buscar aposta" placeholder="Buscar por jogo, casa ou tipster" value={query}
         onChange={(event) => { setQuery(event.target.value); setLimit(24); if (selecting) setSelection({ bankId: bankroll.id, ids: new Set() }); }} /></label>
-      <Select aria-label="Status da aposta" value={status} onChange={(event) => { setStatus(event.target.value); setLimit(24); if (selecting) setSelection({ bankId: bankroll.id, ids: new Set() }); }}>
-        <option value="">Todos os status</option>
-        {Object.entries(STATUSES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </Select>
+      <CustomSelect aria-label="Status da aposta" value={status} onValueChange={(value) => { setStatus(value); setLimit(24); if (selecting) setSelection({ bankId: bankroll.id, ids: new Set() }); }}
+        options={[{ value: "", label: "Todos os status" }, ...Object.entries(STATUSES).map(([value, label]) => ({ value, label }))]} />
       <button type="button" className="button" disabled={!rows.length} onClick={() => downloadBets(rows, bookmakers, currency)}><Download size={17} /> Exportar CSV</button>
       <button type="button" className="button" onClick={verifyResults} disabled={settling} aria-busy={settling}>
         <RefreshCw size={17} className={settling ? "spin" : undefined} /> {settling ? "Verificando…" : "Verificar Resultados"}

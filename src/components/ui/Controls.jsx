@@ -1,15 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { ChevronDown, X } from "lucide-react";
+import { X } from "lucide-react";
 
-export function Select({ children, icon: Icon, className = "", ...props }) {
-  return <span className={"select-wrap " + className}>
-    {Icon && <Icon className="select-icon" size={16} aria-hidden />}
-    <select {...props}>{children}</select>
-    <ChevronDown className="select-chevron chevron-motion" size={16} aria-hidden />
-  </span>;
-}
 
 export function Modal({ title, subtitle, onClose, children, wide = false, compact = false }) {
   const ref = useRef(null);

@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { browserClient } from "@/lib/supabase/client";
-import { Modal, Select } from "@/components/ui/Controls";
+import { Modal } from "@/components/ui/Controls";
+import { CustomSelect } from "@/components/ui/CustomSelect";
 import { money } from "@/utils/format";
 import { amountWithUnits, formatUnits, getUnitValue } from "@/utils/units";
 
@@ -52,12 +53,10 @@ function BankEditor({ bank, close, onSaved }) {
       <label>Nome da banca<input name="name" defaultValue={bank?.name} placeholder="Ex. Banca principal" required maxLength={120} /></label>
       <div className="form-grid">
         <label>Saldo inicial<input type="number" min="0" max={limit} step="0.01" required value={opening} onChange={(event) => setOpening(event.target.value)} /></label>
-        <label>Moeda<Select value={currency} onChange={(event) => setCurrency(event.target.value)}>
-          {[...new Set(["BRL", "USD", "EUR", bank?.currency].filter(Boolean))].map((code) => <option key={code}>{code}</option>)}
-        </Select></label>
-        <label>Tipo de unidade<Select value={unit} onChange={(event) => setUnit(event.target.value)}>
-          <option value="percentage">Percentual da banca</option><option value="fixed">Valor fixo</option>
-        </Select></label>
+        <CustomSelect label="Moeda" value={currency} onValueChange={setCurrency}
+          options={[...new Set(["BRL", "USD", "EUR", bank?.currency].filter(Boolean))].map((code) => ({ value: code, label: code }))} />
+        <CustomSelect label="Tipo de unidade" value={unit} onValueChange={setUnit}
+          options={[{ value: "percentage", label: "Percentual da banca" }, { value: "fixed", label: "Valor fixo" }]} />
         <label>{unit === "percentage" ? "Percentual por unidade" : "Valor por unidade"}<input name="unit_value" type="number" min="0.01"
           max={unit === "percentage" ? 100 : limit} step="0.01" required value={unitAmount} onChange={(event) => setUnitAmount(event.target.value)} /></label>
       </div>

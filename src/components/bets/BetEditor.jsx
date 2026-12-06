@@ -3,7 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Plus, Trash2 } from "lucide-react";
-import { Modal, Select } from "@/components/ui/Controls";
+import { Modal } from "@/components/ui/Controls";
+import { CustomSelect } from "@/components/ui/CustomSelect";
 import { useBankroll } from "@/hooks/useBankroll";
 import { browserClient } from "@/lib/supabase/client";
 import { blankSelection, explicitReturn, netProfit, STATUSES, ticketReturn } from "@/utils/bets";
@@ -12,6 +13,8 @@ import { amountFromUnits, amountWithUnits, formatUnits, getUnitValue } from "@/u
 
 const stakeUnits = [0.5, 1, 1.5, 2];
 const maxStake = 999999999999.99;
+const sports = ["Futebol", "Hóquei", "Basquete", "Tênis", "Vôlei", "Handebol", "Beisebol", "MMA", "Rugby"]
+  .map((sport) => ({ value: sport, label: sport }));
 
 function initialValues(ticket, mode, bankroll, bookmakers) {
   const type = ticket?.bet_type ?? "simples";
@@ -136,31 +139,22 @@ export function BetEditor({ mode, ticket, onClose, onDelete }) {
           setDraft({ ...draft, match_title: title, selections: changesTitle ? [{ ...draft.selections[0], partida: title }] : draft.selections });
         }} maxLength={400} required /></label>
         <div className="form-grid">
-          <label>Banca<Select value={draft.bankroll_id} onChange={(event) => {
+          <CustomSelect label="Banca" value={draft.bankroll_id} onValueChange={(value) => {
             setEnteredUnits(null);
-            setDraft({ ...draft, bankroll_id: event.target.value, bookmaker_id: "" });
-          }} required>
-            {bankrolls.map((bank) => <option key={bank.id} value={bank.id}>{bank.name}</option>)}
-          </Select></label>
-          <label>Casa de apostas<Select value={draft.bookmaker_id} onChange={(event) => set("bookmaker_id", event.target.value)}>
-            <option value="">Sem vínculo</option>
-            {bookmakers.filter((house) => house.currency === currency).map((house) => <option key={house.id} value={house.id}>{house.name}</option>)}
-          </Select></label>
+            setDraft({ ...draft, bankroll_id: value, bookmaker_id: "" });
+          }} options={bankrolls.map((bank) => ({ value: bank.id, label: bank.name }))} required />
+          <CustomSelect label="Casa de apostas" value={draft.bookmaker_id} onValueChange={(value) => set("bookmaker_id", value)}
+            options={[{ value: "", label: "Sem vínculo" },
+              ...bookmakers.filter((house) => house.currency === currency).map((house) => ({ value: house.id, label: house.name }))]} />
           <label>Nome da casa no bilhete<input value={draft.bookmaker_raw} onChange={(event) => set("bookmaker_raw", event.target.value)} maxLength={400} /></label>
-          <label>Esporte<input list="sports" value={draft.sport} onChange={(event) => set("sport", event.target.value)} maxLength={120} />
-            <datalist id="sports"><option>Futebol</option><option>Hóquei</option><option>Basquete</option><option>Tênis</option>
-              <option>Vôlei</option><option>Handebol</option><option>Beisebol</option><option>MMA</option><option>Rugby</option></datalist>
-          </label>
+          <CustomSelect label="Esporte" editable maxLength={120} value={draft.sport} options={sports}
+            onValueChange={(value) => set("sport", value)} />
           <label>Competição<input value={draft.competition} onChange={(event) => set("competition", event.target.value)} maxLength={200} /></label>
           <label>Tipster<input value={draft.tipster} onChange={(event) => set("tipster", event.target.value)} maxLength={120} /></label>
-          <label>Tipo de aposta<Select value={draft.bet_type} onChange={(event) => changeType(event.target.value)}>
-            <option value="simples">Simples</option><option value="multipla">Múltipla</option>
-          </Select></label>
-          <label>Status<Select value={draft.status} onChange={(event) => {
-            setDraft({ ...draft, status: event.target.value, payout_override: "" });
-          }}>
-            {Object.entries(STATUSES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </Select></label>
+          <CustomSelect label="Tipo de aposta" value={draft.bet_type} onValueChange={changeType}
+            options={[{ value: "simples", label: "Simples" }, { value: "multipla", label: "Múltipla" }]} />
+          <CustomSelect label="Status" value={draft.status} onValueChange={(status) => setDraft({ ...draft, status, payout_override: "" })}
+            options={Object.entries(STATUSES).map(([value, label]) => ({ value, label }))} />
           <label>Registro da aposta<input type="datetime-local" step="60" value={draft.created_at} onChange={(event) => set("created_at", event.target.value)} required /></label>
           <label>Último jogo (horário de Brasília)<input type="datetime-local" value={draft.match_date} onChange={(event) => set("match_date", event.target.value)} /></label>
           <div className="stake-field stake-editor">

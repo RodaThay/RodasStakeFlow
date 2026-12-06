@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { Calculator, Crosshair } from "lucide-react";
 import { useBankroll } from "@/hooks/useBankroll";
-import { PageTitle, Select } from "@/components/ui/Controls";
+import { PageTitle } from "@/components/ui/Controls";
+import { CustomSelect } from "@/components/ui/CustomSelect";
 import { expectedValue, kellyFraction } from "@/utils/analytics";
 import { number, sign } from "@/utils/format";
 import { amountWithUnits } from "@/utils/units";
@@ -43,9 +44,8 @@ export function Calculators() {
         <h2>Critério de Kelly</h2><p>Fração calculada com a odd e a probabilidade informadas.</p>
         <div className="form-grid">
           <label>Saldo de referência<input type="number" min="0" step="0.01" value={balance} placeholder={String(funds)} onChange={(event) => setBalance(event.target.value)} /></label>
-          <label>Fração de Kelly<Select value={multiplier} onChange={(event) => setMultiplier(event.target.value)}>
-            <option value="0.25">¼ de Kelly</option><option value="0.5">½ Kelly</option><option value="1">Kelly integral</option>
-          </Select></label>
+          <CustomSelect label="Fração de Kelly" value={multiplier} onValueChange={setMultiplier}
+            options={[{ value: "0.25", label: "¼ de Kelly" }, { value: "0.5", label: "½ Kelly" }, { value: "1", label: "Kelly integral" }]} />
         </div>
         <dl className="tool-results"><div><dt>Percentual da banca</dt><dd>{percent(kelly)}</dd></div>
           <div><dt>Valor calculado</dt><dd>{kelly === null || funds < 0 ? "—" : amountWithUnits(kelly * funds, bankroll)}</dd></div></dl>
