@@ -23,7 +23,7 @@ PWA de gestão de banca e apostas esportivas. O projeto usa Next.js com App Rout
 
 Importe o repositório na Vercel com a pasta `stakeflow` como raiz, ou mantenha o conteúdo de `stakeflow` diretamente na raiz do repositório. Selecione o preset Next.js. Para a aplicação web, configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, a chave do Gemini, a chave de serviço do Supabase e a chave da API-Sports. Use os nomes de variáveis em [.env.example](.env.example). A chave opcional do tênis e `CRON_SECRET` também devem ficar no ambiente do servidor.
 
-O ambiente local usa o modelo gemini-3.5-flash-lite, verificado com um bilhete fictício. O Google documenta a descontinuação de gemini-2.5-flash em 1 de dezembro de 2026. Quando GEMINI_MODEL está em branco, a rota tenta o identificador original e, se receber 404, usa gemini-3.5-flash-lite. Defina GEMINI_MODEL=gemini-3.5-flash-lite na Vercel para chamar diretamente o modelo atual. O cadastro manual permanece disponível quando o limite do Gemini é atingido.
+A leitura de prints usa `gemini-3.5-flash-lite` por padrão. A variável `GEMINI_MODEL` permite configurar o modelo da leitura. O cadastro manual permanece disponível quando o limite do Gemini é atingido.
 
 ## Conferência de resultados
 
@@ -31,7 +31,7 @@ Ao abrir o **Dashboard** ou o **Histórico**, a sessão dispara a conferência e
 
 O endpoint `POST /api/settle-bets` verifica as apostas pendentes da sessão. Um agendador externo também pode chamar o endpoint enviando `x-cron-secret` com o valor de `CRON_SECRET` para verificar todos os usuários. Mantenha esse valor apenas no servidor e no agendador. O GitHub Actions usa o mesmo módulo diretamente, sem precisar chamar a rota.
 
-Preencha o esporte, os participantes no formato Time A x Time B e a data e hora de cada seleção. A conferência usa `GEMINI_API_KEY` para buscar diretamente o placar oficial com Google Search. O Gemini recebe os participantes, a modalidade, a data, o mercado, o palpite e a odd. A liquidação exige a confirmação do encerramento e uma fonte citada para o placar final. Partidas em andamento, adiadas, canceladas, suspensas ou sem dados conclusivos ficam pendentes. [Grounding com Google Search](https://ai.google.dev/gemini-api/docs/google-search)
+Preencha o esporte, os participantes no formato Time A x Time B e a data e hora de cada seleção. A conferência usa `gemini-3.5-flash-lite` com Google Search e `GEMINI_API_KEY` para buscar o placar oficial. O Gemini recebe os participantes, a modalidade, a data, o mercado, o palpite e a odd. A liquidação exige a confirmação do encerramento e uma fonte citada para o placar final. Partidas em andamento, adiadas, canceladas, suspensas ou sem dados conclusivos ficam pendentes. [Grounding com Google Search](https://ai.google.dev/gemini-api/docs/google-search)
 
 Linhas asiáticas de quarto de ponto são divididas nas linhas adjacentes. Em múltiplas, pernas anuladas têm fator 1, uma perda total derruba o bilhete e meias liquidações alteram o retorno bruto. O ajuste automático depende de odds individuais que reproduzam o retorno original. Um cash out é reconhecido pelo comprovante do valor recebido no print ou registrado manualmente.
 

@@ -93,7 +93,7 @@ test("settles directly with Gemini Search and reports genuine Gemini errors", as
     const method = options?.method ?? "GET";
     const payload = options?.body && JSON.parse(options.body);
     if (url.hostname === "generativelanguage.googleapis.com") {
-      assert.match(url.pathname, /gemini-2\.5-flash:generateContent$/);
+      assert.equal(url.pathname, "/v1beta/models/gemini-3.5-flash-lite:generateContent");
       assert.equal(options.headers["x-goog-api-key"], "gemini-test");
       assert.deepEqual(payload.tools, [{ googleSearch: {} }]);
       assert.equal(payload.generationConfig?.responseMimeType, undefined);
