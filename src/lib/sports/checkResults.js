@@ -107,19 +107,24 @@ export async function checkResults({
   async function resolveWithGeminiSearch(selection) {
     const { sport, names, time, market, pick, odds, provider } = selection;
     if (Date.parse(time) > now.valueOf()) return { reason: "agendada" };
-    if (!process.env.GEMINI_API_KEY?.trim()) {
-      return { reason: "credencial_gemini_ausente", detail: "Gemini Search: GEMINI_API_KEY ausente no servidor." };
+    const key = process.env.GEMINI_API_KEY?.trim();
+    if (!key) {
+      return { reason: "credencial_gemini_ausente", detail: "Gemini fallback falhou: GEMINI_API_KEY ausente no servidor." };
     }
 
     const input = { sport, names, time, market, pick };
     const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     const seconds = (value) => value && value.status !== "pending" ? 3600 : 285;
-    const search = await cache("gemini-search:v2:" + hash, seconds, () => findGroundedResult(input, signal), signal);
+    const search = await cache("gemini-search:v3:" + hash, seconds, () => findGroundedResult(input, key, signal), signal);
 
     if (signal.aborted) return { reason: "limite_execucao" };
     if (search.error === "consulta_em_andamento") return { reason: search.error };
-    if (search.error) return { reason: "erro_gemini", detail: search.detail };
-    if (!search.value || search.value.status === "pending") return { reason: "resultado_final_nao_confirmado" };
+    if (search.error) {
+      return { reason: "erro_gemini", detail: "Gemini fallback falhou: " + (search.detail ?? search.error) };
+    }
+    if (!search.value || search.value.status === "pending") {
+      return { reason: "resultado_final_nao_confirmado", detail: "Gemini Search: jogo não encontrado ou sem placar final na web" };
+    }
 
     const id = "search:" + JSON.stringify([new Date(time).toISOString().slice(0, 10), ...names.map(normalize).sort()]);
     return {
@@ -182,7 +187,7 @@ export async function checkResults({
       const leg = await inspect(selection);
       if (leg.reason) {
         waiting ??= leg;
-        if (leg.detail) failure ??= leg;
+        if (leg.reason === "erro_gemini" || leg.reason === "credencial_gemini_ausente") failure ??= leg;
       } else legs[index] = leg;
     }
     const ready = legs.filter(Boolean);

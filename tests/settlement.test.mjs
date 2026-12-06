@@ -45,6 +45,8 @@ test("preserves explicit payouts and rejects inconsistent or unverifiable settle
 });
 
 test("settles provider and grounded results while protecting live games and concurrent edits", async (t) => {
+  const geminiLogs = t.mock.method(console, "log", () => {});
+  const geminiErrorLogs = t.mock.method(console, "error", () => {});
   const previousFetch = globalThis.fetch;
   const previousEnv = {
     API_SPORTS_KEY: process.env.API_SPORTS_KEY,
@@ -210,7 +212,7 @@ test("settles provider and grounded results while protecting live games and conc
   assert.deepEqual(updates.at(-1), { id: "mixed", status: "meia_ganha", payout_override: 75 });
   assert.deepEqual(fallback.pending.map(({ reason }) => reason),
     [...Array(3).fill("resultado_final_nao_confirmado"), "erro_gemini"]);
-  assert.match(fallback.pending.at(-1).detail, /JSON retornado é inválido/);
+  assert.match(fallback.pending.at(-1).detail, /^Gemini fallback falhou: O objeto JSON retornado é inválido\. .+/);
   assert.equal(searches.length, 5);
   assert.deepEqual(searches.find(({ sport }) => sport === "Tênis"), {
     sport: "Tênis", names: ["India", "Juliet"], time: matchDate, market: "Total de games", pick: "Mais de 22.75",
@@ -241,16 +243,26 @@ test("settles provider and grounded results while protecting live games and conc
     sport: "Hóquei", names: ["HC Tambov", "Buran Voronezh"], time: matchDate,
     market: "Vencedor", pick: "Mandante",
   });
-  assert.equal(outsidePlan.pending.find(({ id }) => id === "in-progress").reason, "resultado_final_nao_confirmado");
+  const inProgress = outsidePlan.pending.find(({ id }) => id === "in-progress");
+  assert.equal(inProgress.reason, "resultado_final_nao_confirmado");
+  assert.equal(inProgress.detail, "Gemini Search: jogo não encontrado ou sem placar final na web");
   const quota = outsidePlan.pending.find(({ id }) => id === "quota");
   assert.equal(quota.reason, "erro_gemini");
-  assert.equal(quota.detail, "Gemini Search: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
+  assert.equal(quota.detail, "Gemini fallback falhou: HTTP 429 RESOURCE_EXHAUSTED. Quota exceeded for key [chave omitida].");
+  assert.ok(geminiLogs.mock.calls.some(({ arguments: [tag, raw] }) =>
+    tag === "[Gemini Search] HTTP 200" && raw.includes("groundingMetadata")));
+  assert.ok(geminiLogs.mock.calls.some(({ arguments: [, raw] }) =>
+    JSON.parse(raw).candidates[0].content.parts[0].text === '{"status":"won",}'));
+  assert.deepEqual(geminiErrorLogs.mock.calls.map(({ arguments: args }) => args), [[
+    "[Gemini Search] HTTP 429",
+    '{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for key [chave omitida]."}}',
+  ]]);
   assert.equal(searches.length, 9);
 
   delete process.env.GEMINI_API_KEY;
   const noGemini = await checkResults({ db, userId: "user-A", now });
   assert.equal(noGemini.settled, 0);
   assert.equal(noGemini.pending[0].reason, "credencial_gemini_ausente");
-  assert.match(noGemini.pending[0].detail, /GEMINI_API_KEY ausente/);
+  assert.equal(noGemini.pending[0].detail, "Gemini fallback falhou: GEMINI_API_KEY ausente no servidor.");
   assert.equal(searches.length, 9);
 });

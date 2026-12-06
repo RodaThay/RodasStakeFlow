@@ -19,14 +19,13 @@ const instructions = [
 ].join(" ");
 
 function searchError(message, key) {
-  const detail = ("Gemini Search: " + message.replaceAll(key, "[chave omitida]"))
-    .replace(/\s+/g, " ").trim().slice(0, 400);
+  const detail = message.replaceAll(key, "[chave omitida]");
   return Object.assign(new Error(detail), { resultReason: "erro_gemini", resultDetail: detail });
 }
 
-export async function findGroundedResult(selection, signal) {
-  const key = process.env.GEMINI_API_KEY.trim();
+export async function findGroundedResult(selection, key, signal) {
   let response;
+  let raw;
   try {
     response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", {
       method: "POST", cache: "no-store", redirect: "error",
@@ -38,22 +37,34 @@ export async function findGroundedResult(selection, signal) {
         tools: [{ googleSearch: {} }],
       }),
     });
+    raw = await response.text();
   } catch (error) {
-    const cause = error.cause?.code ?? error.message;
-    throw searchError("Falha na requisição. " + cause, key);
+    const cause = error.cause?.code;
+    const failure = searchError(cause ? error.message + " (" + cause + ")" : error.message, key);
+    console.error("[Gemini Search]", failure.message);
+    throw failure;
   }
 
-  const body = await response.json().catch(() => null);
+  const log = response.ok ? console.log : console.error;
+  log("[Gemini Search] HTTP " + response.status, raw.replaceAll(key, "[chave omitida]"));
+
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch (error) {
+    const message = response.ok ? "Resposta da API inválida. " + error.message :
+      "HTTP " + response.status + ". " + (raw.trim() || response.statusText || error.message);
+    throw searchError(message, key);
+  }
   if (!response.ok) {
     const { status, message } = body?.error ?? {};
     const http = ["HTTP " + response.status, status].filter(Boolean).join(" ");
     throw searchError([http, typeof message === "string" && message].filter(Boolean).join(". "), key);
   }
-  if (!body) throw searchError("A API retornou uma resposta ilegível.", key);
 
-  const candidate = body.candidates?.[0];
+  const candidate = body?.candidates?.[0];
   if (candidate?.finishReason !== "STOP") {
-    const reason = candidate?.finishReason ?? body.promptFeedback?.blockReason ?? "sem resposta";
+    const reason = candidate?.finishReason ?? body?.promptFeedback?.blockReason ?? "sem resposta";
     throw searchError("Geração interrompida (" + reason + ").", key);
   }
 
@@ -64,8 +75,8 @@ export async function findGroundedResult(selection, signal) {
   let verdict;
   try {
     verdict = JSON.parse(text.slice(start, end + 1));
-  } catch {
-    throw searchError("O objeto JSON retornado é inválido.", key);
+  } catch (error) {
+    throw searchError("O objeto JSON retornado é inválido. " + error.message, key);
   }
   if (!verdict || Object.keys(verdict).length !== 3 || !groundedStatuses.has(verdict.status) ||
       typeof verdict.score !== "string" || typeof verdict.reason !== "string" || !verdict.reason.trim()) {

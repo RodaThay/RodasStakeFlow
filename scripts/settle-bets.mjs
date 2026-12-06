@@ -9,7 +9,7 @@ async function run() {
   const geminiErrors = new Set();
   for (const { reason, detail } of summary.pending) {
     reasons[reason] = (reasons[reason] ?? 0) + 1;
-    if (detail) geminiErrors.add(detail);
+    if (detail && (reason === "erro_gemini" || reason === "credencial_gemini_ausente")) geminiErrors.add(detail);
   }
   console.log(JSON.stringify({
     dryRun, checked: summary.checked, total: summary.total, settled: summary.settled,

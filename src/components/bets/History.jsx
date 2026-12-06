@@ -76,7 +76,7 @@ function SettlementNotice({ report }) {
       {report.checked} verificadas de {report.total} · {report.green} greens ({report.halfWon ?? 0} parciais) · {report.red} reds ({report.halfLost ?? 0} parciais) · {report.void} anuladas · {report.live?.length ?? 0} ao vivo
       {report.errors > 0 && " · " + report.errors + " com falha na consulta"}
     </p>
-    {remaining.length > 0 && <details className="settlement-details arrow-details">
+    {remaining.length > 0 && <details className="settlement-details arrow-details" open={remaining.some((bet) => bet.detail)}>
       <summary><ChevronDown size={15} className="chevron-motion" aria-hidden="true" />{remaining.length} bilhetes aguardando</summary>
       <ul>{remaining.map((bet) => <li key={bet.id}>
         <strong>{bet.title}</strong> · {bet.detail ?? resultReasons[bet.reason] ?? "Aguardando verificação"}
